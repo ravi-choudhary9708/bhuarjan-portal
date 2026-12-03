@@ -1,0 +1,66 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    background-color: #F8FAFC;
+    color: #0F172A;
+    font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body {
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-receipt {
+    border: 1.5px solid #CBD5E1 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 20px !important;
+  }
+
+  body.printing-certificate-modal #root {
+    display: none !important;
+  }
+
+  body.printing-certificate-modal .certificate-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    padding: 0 !important;
+    display: block !important;
+    height: auto !important;
+  }
+
+  body.printing-certificate-modal .certificate-print-sheet {
+    max-width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: 2px solid #94A3B8 !important;
+    border-radius: 4px !important;
+  }
+
+  body.printing-certificate-modal .certificate-print-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+}
