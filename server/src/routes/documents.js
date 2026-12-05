@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const { db, UPLOADS_DIR } = require('../db/database');
+const { ensureSeedPdfForFileName } = require('../db/seed');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { uploadBeneficiaryPdf, uploadVoucher, hasValidMagicBytes } = require('../middleware/upload');
 const {
@@ -154,7 +155,13 @@ router.get(
 
     const fileName = path.basename(String(doc.file_path || '').replace(/\\/g, '/'));
     const absPath = path.resolve(UPLOADS_DIR, fileName);
-    if (!absPath.startsWith(UPLOADS_DIR) || !fs.existsSync(absPath)) {
+    if (!absPath.startsWith(UPLOADS_DIR)) {
+      return res.status(404).json({ error: 'Stored file missing on disk.' });
+    }
+    if (!fs.existsSync(absPath)) {
+      ensureSeedPdfForFileName(fileName);
+    }
+    if (!fs.existsSync(absPath)) {
       return res.status(404).json({ error: 'Stored file missing on disk.' });
     }
 

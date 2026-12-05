@@ -1,6 +1,22 @@
 const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
+
+if (require.main === module && typeof process.loadEnvFile === 'function') {
+  for (const envCandidate of [
+    path.resolve(__dirname, '../../../.env'),
+    path.resolve(__dirname, '../../.env'),
+  ]) {
+    if (fs.existsSync(envCandidate)) {
+      try {
+        process.loadEnvFile(envCandidate);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 const { db, UPLOADS_DIR, initializeSchema } = require('./database');
 
 function escapePdfText(text) {
@@ -645,6 +661,17 @@ function ensureSeedPdfFiles() {
   }
 }
 
+function ensureSeedPdfForFileName(fileName) {
+  const match = String(fileName || '').match(/^(BHU-MDB-2026-\d+)-16-([a-k])\.pdf$/i);
+  if (!match) return false;
+  const appNo = match[1].toUpperCase();
+  const key = match[2].toUpperCase();
+  const claim = buildSeedClaims(null).find((c) => c.application_no === appNo);
+  if (!claim || !claim.docKeys.includes(key)) return false;
+  writeClaimSamplePdf(claim, key);
+  return true;
+}
+
 async function seedDatabase({ force = false } = {}) {
   await initializeSchema();
 
@@ -871,18 +898,6 @@ async function seedDatabase({ force = false } = {}) {
 }
 
 if (require.main === module) {
-  for (const envCandidate of [
-    path.resolve(__dirname, '../../../.env'),
-    path.resolve(__dirname, '../../.env'),
-  ]) {
-    if (fs.existsSync(envCandidate) && typeof process.loadEnvFile === 'function') {
-      try {
-        process.loadEnvFile(envCandidate);
-      } catch {
-        // ignore
-      }
-    }
-  }
   const force = process.argv.includes('--force');
   seedDatabase({ force })
     .then(async (result) => {
@@ -896,4 +911,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { seedDatabase };
+module.exports = { seedDatabase, ensureSeedPdfForFileName };
