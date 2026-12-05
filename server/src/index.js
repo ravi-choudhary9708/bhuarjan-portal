@@ -1,17 +1,10 @@
-const fs = require('fs');
 const path = require('path');
+const { loadOptionalEnvFiles } = require('./utils/config');
 
-function loadOptionalEnvFile(filePath) {
-  if (!fs.existsSync(filePath) || typeof process.loadEnvFile !== 'function') return;
-  try {
-    process.loadEnvFile(filePath);
-  } catch {
-    // ignore malformed or unreadable local env file
-  }
-}
-
-loadOptionalEnvFile(path.resolve(__dirname, '../../.env'));
-loadOptionalEnvFile(path.resolve(__dirname, '../.env'));
+loadOptionalEnvFiles([
+  path.resolve(__dirname, '../../.env'),
+  path.resolve(__dirname, '../.env'),
+]);
 
 const { db } = require('./db/database');
 const { createApp } = require('./app');

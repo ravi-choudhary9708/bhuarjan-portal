@@ -661,4 +661,48 @@ describe('Bhuarjan Portal API', () => {
     assert.equal(loginRes.status, 200);
     assert.equal(loginRes.data.user.name, 'Sita Devi');
   });
+
+  it('imports Excel land parcels into DB and serves cascading Block -> Mauja -> Khata & Khesra dropdown data', async () => {
+    const blocksRes = await jsonFetch('/api/land-records/blocks');
+    assert.equal(blocksRes.status, 200);
+    assert.equal(blocksRes.data.blocks.length, 5);
+    const totalCount = blocksRes.data.blocks.reduce((sum, b) => sum + b.parcel_count, 0);
+    assert.equal(totalCount, 2186);
+
+    const blockNames = blocksRes.data.blocks.map((b) => b.anchal);
+    assert.ok(blockNames.includes('झंझारपुर'));
+    assert.ok(blockNames.includes('जयनगर'));
+    assert.ok(blockNames.includes('लौकही'));
+
+    const mauzaRes = await jsonFetch(
+      `/api/land-records/mauzas?block=${encodeURIComponent('झंझारपुर')}`
+    );
+    assert.equal(mauzaRes.status, 200);
+    assert.deepEqual(
+      mauzaRes.data.mauzas.map((m) => m.mauza),
+      ['लोहना', 'संग्राम']
+    );
+    assert.equal(
+      mauzaRes.data.mauzas.find((m) => m.mauza === 'लोहना')?.project_name,
+      'Lohna Industrial Center (लोहना औद्योगिक केंद्र)'
+    );
+    assert.equal(
+      mauzaRes.data.mauzas.find((m) => m.mauza === 'संग्राम')?.project_name,
+      'Mithila Haat Expansion (मिथिला हाट विस्तारीकरण)'
+    );
+
+    const parcelsRes = await jsonFetch(
+      `/api/land-records/parcels?block=${encodeURIComponent('झंझारपुर')}&mauza=${encodeURIComponent('लोहना')}`
+    );
+    assert.equal(parcelsRes.status, 200);
+    assert.ok(parcelsRes.data.khatas.includes('581'));
+    assert.ok(parcelsRes.data.khesras.includes('2489 न0, 1114 पु0'));
+
+    const filteredRes = await jsonFetch(
+      `/api/land-records/parcels?block=${encodeURIComponent('झंझारपुर')}&mauza=${encodeURIComponent('लोहना')}&khata=581`
+    );
+    assert.equal(filteredRes.status, 200);
+    assert.ok(filteredRes.data.khesras.includes('2489 न0, 1114 पु0'));
+    assert.ok(filteredRes.data.records.every((r) => r.khata_no === '581'));
+  });
 });

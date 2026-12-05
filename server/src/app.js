@@ -5,6 +5,7 @@ const cors = require('cors');
 const multer = require('multer');
 const { db, initializeSchema } = require('./db/database');
 const { seedDatabase } = require('./db/seed');
+const { ensureLandParcelsLoaded } = require('./db/landRecords');
 const { createRateLimiter } = require('./middleware/rateLimit');
 const { getAllowedCorsOrigins, isDemoModeEnabled } = require('./utils/config');
 const authRoutes = require('./routes/auth');
@@ -12,6 +13,7 @@ const claimRoutes = require('./routes/claims');
 const documentRoutes = require('./routes/documents');
 const analyticsRoutes = require('./routes/analytics');
 const publicRoutes = require('./routes/public');
+const landRecordRoutes = require('./routes/landRecords');
 
 async function createApp() {
   if (isDemoModeEnabled()) {
@@ -21,6 +23,11 @@ async function createApp() {
     }
   } else {
     await initializeSchema();
+  }
+
+  const landInfo = await ensureLandParcelsLoaded({ force: false });
+  if (!landInfo.skipped) {
+    console.log(`Imported ${landInfo.count} land parcels from public Excel sheets.`);
   }
 
   const app = express();
@@ -115,6 +122,7 @@ async function createApp() {
   app.use('/api/public/track', trackLimiter);
 
   app.use('/api/public', publicRoutes);
+  app.use('/api/land-records', landRecordRoutes);
   app.use('/api/auth', authRoutes);
   app.use('/api/claims', claimRoutes);
   app.use('/api', documentRoutes);

@@ -12,6 +12,7 @@
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "seed": "npm --prefix server run seed",
+    "land:import": "npm --prefix server run land:import",
     "user:create": "npm --prefix server run user:create --",
     "test": "npm --prefix server test",
     "install:all": "npm install --no-audit --no-fund && npm --prefix client install --include=dev --no-audit --no-fund && npm --prefix server install --omit=dev --omit=optional --no-audit --no-fund",

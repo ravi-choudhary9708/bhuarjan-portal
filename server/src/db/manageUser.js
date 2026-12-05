@@ -1,19 +1,11 @@
-const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
+const { loadOptionalEnvFiles } = require('../utils/config');
 
-for (const envCandidate of [
+loadOptionalEnvFiles([
   path.resolve(__dirname, '../../../.env'),
   path.resolve(__dirname, '../../.env'),
-]) {
-  if (fs.existsSync(envCandidate) && typeof process.loadEnvFile === 'function') {
-    try {
-      process.loadEnvFile(envCandidate);
-    } catch {
-      // ignore unreadable local env file
-    }
-  }
-}
+]);
 
 const { db, initializeSchema } = require('./database');
 
@@ -34,12 +26,20 @@ function parseArgs(argv) {
 async function main() {
   await initializeSchema();
   const args = parseArgs(process.argv.slice(2));
-  const { name, identifier, password, role, designation, anchal } = args;
+  const {
+    name,
+    identifier,
+    'new-identifier': newIdentifier,
+    password,
+    role,
+    designation,
+    anchal,
+  } = args;
 
   const allowedRoles = ['beneficiary', 'officer', 'dm'];
   if (!identifier || !password || !role || !allowedRoles.includes(role)) {
     console.error(
-      'Usage: node src/db/manageUser.js --identifier <phone-or-email> --password <pwd> --role <beneficiary|officer|dm> [--name "..."] [--designation "..."] [--anchal "..."]'
+      'Usage: node src/db/manageUser.js --identifier <phone-or-email> [--new-identifier <new-phone-or-email>] --password <pwd> --role <beneficiary|officer|dm> [--name "..."] [--designation "..."] [--anchal "..."]'
     );
     process.exitCode = 1;
     return;
@@ -52,6 +52,13 @@ async function main() {
   }
 
   const cleanIdentifier = String(identifier).trim();
+  const targetIdentifier = newIdentifier ? String(newIdentifier).trim() : cleanIdentifier;
+  if (!targetIdentifier) {
+    console.error('Error: --new-identifier cannot be empty.');
+    process.exitCode = 1;
+    return;
+  }
+
   const passwordHash = bcrypt.hashSync(String(password), 10);
   const existing = await db.queryOne(
     'SELECT id, name, designation, anchal FROM users WHERE LOWER(email_or_phone) = LOWER($1)',
@@ -66,11 +73,24 @@ async function main() {
         : 'Raiyat / Landowner';
 
   if (existing) {
+    if (targetIdentifier.toLowerCase() !== cleanIdentifier.toLowerCase()) {
+      const collision = await db.queryOne(
+        'SELECT id FROM users WHERE LOWER(email_or_phone) = LOWER($1) AND id <> $2',
+        [targetIdentifier, existing.id]
+      );
+      if (collision) {
+        console.error(`Error: identifier "${targetIdentifier}" is already used by user #${collision.id}.`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+
     await db.execute(
       `UPDATE users
-       SET name = $1, password = $2, role = $3, designation = $4, anchal = $5
-       WHERE id = $6`,
+       SET email_or_phone = $1, name = $2, password = $3, role = $4, designation = $5, anchal = $6
+       WHERE id = $7`,
       [
+        targetIdentifier,
         name ? String(name).trim() : existing.name,
         passwordHash,
         role,
@@ -79,7 +99,11 @@ async function main() {
         existing.id,
       ]
     );
-    console.log(`Updated user #${existing.id} (${cleanIdentifier}) with role "${role}".`);
+    const idSummary =
+      targetIdentifier !== cleanIdentifier
+        ? `${cleanIdentifier} -> ${targetIdentifier}`
+        : cleanIdentifier;
+    console.log(`Updated user #${existing.id} (${idSummary}) with role "${role}".`);
   } else {
     if (!name) {
       console.error('Error: --name is required when creating a new user.');
@@ -93,14 +117,14 @@ async function main() {
        ${db.returningId()}`,
       [
         String(name).trim(),
-        cleanIdentifier,
+        targetIdentifier,
         passwordHash,
         role,
         designation ? String(designation).trim() : defaultDesignation,
         anchal ? String(anchal).trim() : 'Madhubani',
       ]
     );
-    console.log(`Created user #${inserted.id} (${cleanIdentifier}) with role "${role}".`);
+    console.log(`Created user #${inserted.id} (${targetIdentifier}) with role "${role}".`);
   }
 }
 

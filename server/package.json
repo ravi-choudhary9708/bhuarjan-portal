@@ -8,6 +8,7 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "seed": "node src/db/seed.js",
+    "land:import": "node src/db/landRecords.js",
     "user:create": "node src/db/manageUser.js",
     "test": "node --test test/*.test.js"
   },

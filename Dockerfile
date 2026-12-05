@@ -12,6 +12,7 @@ RUN npm --prefix client ci --no-audit --no-fund \
 
 # Copy source and build frontend bundle
 COPY client ./client
+COPY public ./public
 COPY server ./server
 COPY uploads/.gitkeep ./uploads/.gitkeep
 

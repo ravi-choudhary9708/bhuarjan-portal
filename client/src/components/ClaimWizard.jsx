@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Database,
   FileCheck2,
   FileText,
   Info,
   Lock,
+  MapPin,
   Printer,
   ShieldCheck,
   Trash2,
@@ -19,10 +21,24 @@ import { APPLICABLE_ACTS, DOC_SLOTS_16, isSlotRequired } from '../utils/checkSli
 import BrandLogo from './BrandLogo';
 
 const SEEDED_PROJECTS = [
+  'Lohna Industrial Center (लोहना औद्योगिक केंद्र)',
+  'Bangama Industrial Center (बनगामा औद्योगिक केंद्र)',
+  'Mithila Haat Expansion (मिथिला हाट विस्तारीकरण)',
+  'Madhubani Ring Road (मधुबनी रिंग रोड)',
+  'Jaynagar ROB Approach Road (जयनगर आरओबी)',
   'NH-527B Highway Expansion',
   'Kosi-Mechi Irrigation Canal',
   'Darbhanga-Madhubani Rail Doubling',
 ];
+
+function projectFieldsFromName(projectName) {
+  const clean = String(projectName || '').trim();
+  if (!clean) return {};
+  if (SEEDED_PROJECTS.includes(clean)) {
+    return { project_select: clean, custom_project: '' };
+  }
+  return { project_select: '__CUSTOM__', custom_project: clean };
+}
 
 const ANCHAL_OPTIONS = ['Pandaul', 'Rahika', 'Benipatti', 'Jhanjharpur'];
 
@@ -64,12 +80,14 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
     ifsc_code: '',
     payment_mode: 'DBT',
 
-    // Step 2: 15.A to 15.D + metadata
+    // Step 3: 15.A to 15.D + metadata (Step 1 sets land_block, mauza, khata_no, plot_number)
+    land_block: '',
     project_select: SEEDED_PROJECTS[0],
     custom_project: '',
     applicable_act: APPLICABLE_ACTS[0],
     sanctioned_amount: '',
     mauza: '',
+    khata_no: '',
     la_number: '',
     plot_number: '',
     acquired_rakwa: '',
@@ -77,18 +95,190 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
     is_joint_jamabandi: false,
   });
 
+  // DB-backed cascading Land Parcel lookup state (Block -> Mauja -> Khata & Khesra)
+  const [landMode, setLandMode] = useState('register');
+  const [landBlocks, setLandBlocks] = useState([]);
+  const [landMauzas, setLandMauzas] = useState([]);
+  const [landKhatas, setLandKhatas] = useState([]);
+  const [landKhesras, setLandKhesras] = useState([]);
+  const [landRecords, setLandRecords] = useState([]);
+  const [selectedLandBlock, setSelectedLandBlock] = useState('');
+  const [selectedLandMauza, setSelectedLandMauza] = useState('');
+  const [selectedLandKhata, setSelectedLandKhata] = useState('');
+  const [selectedLandKhesra, setSelectedLandKhesra] = useState('');
+  const [matchedProjectName, setMatchedProjectName] = useState('');
+  const [landLoading, setLandLoading] = useState(false);
+
   const [filesByCode, setFilesByCode] = useState({});
   const [dragCode, setDragCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState({ done: 0, total: 0, activeLabel: '' });
   const [receipt, setReceipt] = useState(null);
 
+  useEffect(() => {
+    let active = true;
+    setLandLoading(true);
+    apiRequest('/land-records/blocks')
+      .then((res) => {
+        if (!active) return;
+        const blocks = res.blocks || [];
+        setLandBlocks(blocks);
+        if (blocks.length === 0) {
+          setLandMode('manual');
+        }
+      })
+      .catch(() => {
+        if (active) setLandMode('manual');
+      })
+      .finally(() => {
+        if (active) setLandLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleLandBlockChange(blockVal) {
+    setSelectedLandBlock(blockVal);
+    setSelectedLandMauza('');
+    setSelectedLandKhata('');
+    setSelectedLandKhesra('');
+    setLandMauzas([]);
+    setLandKhatas([]);
+    setLandKhesras([]);
+    setLandRecords([]);
+    setMatchedProjectName('');
+
+    setForm((prev) => ({
+      ...prev,
+      land_block: blockVal,
+      mauza: '',
+      khata_no: '',
+      plot_number: '',
+    }));
+
+    if (!blockVal) return;
+    setLandLoading(true);
+    try {
+      const res = await apiRequest(`/land-records/mauzas?block=${encodeURIComponent(blockVal)}`);
+      setLandMauzas(res.mauzas || []);
+    } catch {
+      setLandMauzas([]);
+    } finally {
+      setLandLoading(false);
+    }
+  }
+
+  async function handleLandMauzaChange(mauzaVal) {
+    setSelectedLandMauza(mauzaVal);
+    setSelectedLandKhata('');
+    setSelectedLandKhesra('');
+    setLandKhatas([]);
+    setLandKhesras([]);
+    setLandRecords([]);
+
+    const mauzaMeta = landMauzas.find((m) => m.mauza === mauzaVal);
+    const notifProject = mauzaMeta?.project_name || '';
+    setMatchedProjectName(notifProject);
+
+    setForm((prev) => ({
+      ...prev,
+      mauza: mauzaVal,
+      khata_no: '',
+      plot_number: '',
+      ...projectFieldsFromName(notifProject),
+    }));
+
+    if (!selectedLandBlock || !mauzaVal) return;
+    setLandLoading(true);
+    try {
+      const res = await apiRequest(
+        `/land-records/parcels?block=${encodeURIComponent(selectedLandBlock)}&mauza=${encodeURIComponent(mauzaVal)}`
+      );
+      setLandKhatas(res.khatas || []);
+      setLandKhesras(res.khesras || []);
+      setLandRecords(res.records || []);
+    } catch {
+      setLandKhatas([]);
+      setLandKhesras([]);
+      setLandRecords([]);
+    } finally {
+      setLandLoading(false);
+    }
+  }
+
+  async function handleLandKhataChange(khataVal) {
+    setSelectedLandKhata(khataVal);
+    setSelectedLandKhesra('');
+    setForm((prev) => ({
+      ...prev,
+      khata_no: khataVal,
+      plot_number: '',
+    }));
+
+    if (!selectedLandBlock || !selectedLandMauza) return;
+    setLandLoading(true);
+    try {
+      const url = `/land-records/parcels?block=${encodeURIComponent(selectedLandBlock)}&mauza=${encodeURIComponent(selectedLandMauza)}${
+        khataVal ? `&khata=${encodeURIComponent(khataVal)}` : ''
+      }`;
+      const res = await apiRequest(url);
+      const nextKhesras = res.khesras || [];
+      const nextRecords = res.records || [];
+      setLandKhesras(nextKhesras);
+      setLandRecords(nextRecords);
+      if (khataVal && nextKhesras.length === 1) {
+        const onlyKhesra = nextKhesras[0];
+        setSelectedLandKhesra(onlyKhesra);
+        setForm((prev) => ({ ...prev, plot_number: onlyKhesra }));
+      }
+    } catch {
+      // keep existing state on error
+    } finally {
+      setLandLoading(false);
+    }
+  }
+
+  function handleLandKhesraChange(khesraVal) {
+    setSelectedLandKhesra(khesraVal);
+    const matching = landRecords.filter((r) => r.khesra_no === khesraVal);
+    const autoKhata = !selectedLandKhata && matching.length > 0 ? matching[0].khata_no : null;
+    const recProject = matching.length > 0 ? matching[0].project_name : '';
+
+    if (autoKhata) {
+      setSelectedLandKhata(autoKhata);
+    }
+    if (recProject) {
+      setMatchedProjectName(recProject);
+    }
+
+    setForm((prev) => ({
+      ...prev,
+      plot_number: khesraVal,
+      khata_no: autoKhata || prev.khata_no,
+      ...projectFieldsFromName(recProject),
+    }));
+  }
+
+  const resolvedLandBlock =
+    landMode === 'register' && landBlocks.length > 0
+      ? selectedLandBlock.trim()
+      : form.land_block.trim();
   const resolvedBlockCircle =
     form.block_select === '__CUSTOM__' ? form.custom_block.trim() : form.block_select;
   const resolvedProjectName =
     form.project_select === '__CUSTOM__' ? form.custom_project.trim() : form.project_select;
 
   function validateStep1() {
+    if (!resolvedLandBlock || !form.mauza.trim() || !form.plot_number.trim()) {
+      setError(t('wizLandStepRequiredErr'));
+      return false;
+    }
+    setError('');
+    return true;
+  }
+
+  function validateStep2() {
     if (
       !form.beneficiary_name.trim() ||
       !form.father_or_husband_name.trim() ||
@@ -126,7 +316,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
     return true;
   }
 
-  function validateStep2() {
+  function validateStep3() {
     if (
       !resolvedProjectName ||
       !form.applicable_act ||
@@ -164,6 +354,8 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
       setStep(2);
     } else if (step === 2 && validateStep2()) {
       setStep(3);
+    } else if (step === 3 && validateStep3()) {
+      setStep(4);
     }
   }
 
@@ -196,7 +388,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
         post_office: form.post_office.trim(),
         police_station: form.police_station.trim(),
         block_circle: resolvedBlockCircle,
-        anchal: resolvedBlockCircle,
+        anchal: resolvedLandBlock || resolvedBlockCircle,
         sub_division: form.sub_division.trim(),
         district: form.district.trim(),
         state: form.state.trim(),
@@ -210,6 +402,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
         applicable_act: form.applicable_act,
         sanctioned_amount: Number(form.sanctioned_amount),
         mauza: form.mauza.trim(),
+        khata_no: form.khata_no.trim() || '—',
         la_number: form.la_number.trim(),
         award_no: form.la_number.trim(),
         plot_number: form.plot_number.trim(),
@@ -398,9 +591,10 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
   }
 
   const stepsMeta = [
-    { num: 1, title: t('wizStep1BiharTitle') },
-    { num: 2, title: t('wizStep2BiharTitle') },
-    { num: 3, title: t('wizStep3BiharTitle') },
+    { num: 1, title: t('wizStep0LandTitle') },
+    { num: 2, title: t('wizStep1BiharTitle') },
+    { num: 3, title: t('wizStep2BiharTitle') },
+    { num: 4, title: t('wizStep3BiharTitle') },
   ];
 
   const accountMismatch =
@@ -428,8 +622,8 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
         </button>
       </div>
 
-      {/* 3-Step Progress Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* 4-Step Progress Bar */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {stepsMeta.map((s) => {
           const isActive = step === s.num;
           const isCompleted = step > s.num;
@@ -473,8 +667,178 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
       )}
 
       <form onSubmit={handleSubmitAll} className="space-y-6">
-        {/* STEP 1 — Personal, Address & Bank Details (Items 1 to 14 in exact sequence) */}
+        {/* STEP 1 — Dedicated Land Parcel Selection (Block -> Mauja -> Khata & Khesra from DB) */}
         {step === 1 && (
+          <div className="p-4 sm:p-5 rounded-xl bg-blue-50/60 border border-blue-200 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[#1E3A8A] flex items-center gap-1.5">
+                <Database className="w-4 h-4 shrink-0" />
+                <span>{t('landLookupTitle')}</span>
+              </h3>
+
+              {landBlocks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLandMode((prev) => (prev === 'register' ? 'manual' : 'register'))
+                  }
+                  className="self-start sm:self-auto px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-blue-200 text-[#1E3A8A] hover:bg-blue-100/60 transition-colors"
+                >
+                  {landMode === 'register' ? t('landManualToggle') : t('landDropdownToggle')}
+                </button>
+              )}
+            </div>
+
+            {landMode === 'register' && landBlocks.length > 0 ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      {t('landSelectBlockLabel')} *
+                    </label>
+                    <select
+                      value={selectedLandBlock}
+                      onChange={(e) => handleLandBlockChange(e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
+                    >
+                      <option value="">{t('landSelectBlockPlaceholder')}</option>
+                      {landBlocks.map((b) => (
+                        <option key={b.anchal} value={b.anchal}>
+                          {b.anchal} ({b.parcel_count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      {t('landSelectMauzaLabel')} *
+                    </label>
+                    <select
+                      value={selectedLandMauza}
+                      disabled={!selectedLandBlock || landLoading}
+                      onChange={(e) => handleLandMauzaChange(e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <option value="">{t('landSelectMauzaPlaceholder')}</option>
+                      {landMauzas.map((m) => (
+                        <option key={m.mauza} value={m.mauza}>
+                          {m.mauza} ({m.parcel_count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      {t('landSelectKhataLabel')}
+                    </label>
+                    <select
+                      value={selectedLandKhata}
+                      disabled={!selectedLandMauza || landLoading}
+                      onChange={(e) => handleLandKhataChange(e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <option value="">{t('landSelectKhataAll')}</option>
+                      {landKhatas.map((khata) => (
+                        <option key={khata} value={khata}>
+                          {khata}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      {t('landSelectKhesraLabel')} *
+                    </label>
+                    <select
+                      value={selectedLandKhesra}
+                      disabled={!selectedLandMauza || landLoading}
+                      onChange={(e) => handleLandKhesraChange(e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <option value="">{t('landSelectKhesraPlaceholder')}</option>
+                      {landKhesras.map((khesra) => (
+                        <option key={khesra} value={khesra}>
+                          {khesra}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {landLoading && (
+                  <p className="text-xs text-[#1E3A8A] font-medium">{t('landLoadingOptions')}</p>
+                )}
+
+                {matchedProjectName && (
+                  <div className="p-2.5 rounded-lg bg-white border border-blue-200 text-xs text-slate-700 flex items-start gap-2">
+                    <MapPin className="w-4 h-4 text-[#1E3A8A] shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold text-[#1E3A8A]">{t('landMatchedProject')}: </span>
+                      <span>{matchedProjectName}</span>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {t('landSelectBlockLabel')} *
+                  </label>
+                  <input
+                    type="text"
+                    value={form.land_block}
+                    onChange={(e) => setForm({ ...form, land_block: e.target.value })}
+                    placeholder="e.g. Pandaul"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {t('seq15A')} *
+                  </label>
+                  <input
+                    type="text"
+                    value={form.mauza}
+                    onChange={(e) => setForm({ ...form, mauza: e.target.value })}
+                    placeholder="e.g. Sagarpur"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {t('landSelectKhataLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.khata_no}
+                    onChange={(e) => setForm({ ...form, khata_no: e.target.value })}
+                    placeholder="e.g. 142"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {t('seq15C')} *
+                  </label>
+                  <input
+                    type="text"
+                    value={form.plot_number}
+                    onChange={(e) => setForm({ ...form, plot_number: e.target.value })}
+                    placeholder="e.g. 814"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 2 — Personal, Address & Bank Details (Items 1 to 14 in exact sequence) */}
+        {step === 2 && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
@@ -757,9 +1121,36 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
           </div>
         )}
 
-        {/* STEP 2 — Details of Land Acquired (Item 15: A to D in exact order) */}
-        {step === 2 && (
+        {/* STEP 3 — Project, L.A. Number & Compensation Details (Item 15) */}
+        {step === 3 && (
           <div className="space-y-5">
+            {/* Selected Land Parcel Summary from Step 1 */}
+            <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 text-xs">
+                <p className="font-bold uppercase tracking-wider text-[#1E3A8A]">
+                  {t('landSelectedSummaryTitle')}
+                </p>
+                <p className="text-slate-700">
+                  <span className="font-semibold">{t('landSelectBlockLabel')}:</span> {resolvedLandBlock} &bull;{' '}
+                  <span className="font-semibold">{t('seq15A')}:</span> {form.mauza} &bull;{' '}
+                  <span className="font-semibold">{t('landSelectKhataLabel')}:</span>{' '}
+                  <span className="font-mono">{form.khata_no || '—'}</span> &bull;{' '}
+                  <span className="font-semibold">{t('seq15C')}:</span>{' '}
+                  <span className="font-mono">{form.plot_number}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setStep(1);
+                }}
+                className="self-start sm:self-auto px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-blue-200 text-[#1E3A8A] hover:bg-blue-100/60 transition-colors"
+              >
+                {t('landChangeParcelBtn')}
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -811,20 +1202,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
                 {t('seq15SectionTitle')}
               </h3>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    {t('seq15A')} *
-                  </label>
-                  <input
-                    type="text"
-                    value={form.mauza}
-                    onChange={(e) => setForm({ ...form, mauza: e.target.value })}
-                    placeholder="e.g. Sagarpur"
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
-                  />
-                </div>
-
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     {t('seq15B')} *
@@ -834,19 +1212,6 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
                     value={form.la_number}
                     onChange={(e) => setForm({ ...form, la_number: e.target.value })}
                     placeholder="e.g. LA-NH527B-2026-145"
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    {t('seq15C')} *
-                  </label>
-                  <input
-                    type="text"
-                    value={form.plot_number}
-                    onChange={(e) => setForm({ ...form, plot_number: e.target.value })}
-                    placeholder="e.g. 814"
                     className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg font-mono"
                   />
                 </div>
@@ -865,20 +1230,20 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
                     className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
                   />
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  {t('wizSanctionedLabel')} *
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={form.sanctioned_amount}
-                  onChange={(e) => setForm({ ...form, sanctioned_amount: e.target.value })}
-                  placeholder="e.g. 485000"
-                  className="w-full sm:w-1/2 px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
-                />
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {t('wizSanctionedLabel')} *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={form.sanctioned_amount}
+                    onChange={(e) => setForm({ ...form, sanctioned_amount: e.target.value })}
+                    placeholder="e.g. 485000"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
               </div>
             </div>
 
@@ -911,8 +1276,8 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
           </div>
         )}
 
-        {/* STEP 3 — Documents Required — Strictly PDF Format (Item 16: A to K in exact order) */}
-        {step === 3 && (
+        {/* STEP 4 — Documents Required — Strictly PDF Format (Item 16: A to K in exact order) */}
+        {step === 4 && (
           <div className="space-y-4">
             <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex items-start gap-2.5 text-xs sm:text-sm text-[#1E3A8A]">
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1081,7 +1446,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
             <div />
           )}
 
-          {step < 3 ? (
+          {step < 4 ? (
             <button
               type="button"
               onClick={handleNext}

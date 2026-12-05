@@ -568,6 +568,19 @@ async function initializeMssqlSchema() {
       );
     END;
 
+    IF OBJECT_ID(N'dbo.land_parcels', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.land_parcels (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        anchal NVARCHAR(255) NOT NULL,
+        mauza NVARCHAR(255) NOT NULL,
+        khata_no NVARCHAR(128) NOT NULL,
+        khesra_no NVARCHAR(512) NOT NULL,
+        project_name NVARCHAR(512) DEFAULT '',
+        source_file NVARCHAR(255) DEFAULT ''
+      );
+    END;
+
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_claims_beneficiary_id' AND object_id = OBJECT_ID(N'dbo.claims'))
       CREATE INDEX idx_claims_beneficiary_id ON dbo.claims(beneficiary_id);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_claims_status' AND object_id = OBJECT_ID(N'dbo.claims'))
@@ -580,6 +593,10 @@ async function initializeMssqlSchema() {
       CREATE INDEX idx_documents_claim_id ON dbo.documents(claim_id);
     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_audit_logs_claim_id' AND object_id = OBJECT_ID(N'dbo.audit_logs'))
       CREATE INDEX idx_audit_logs_claim_id ON dbo.audit_logs(claim_id);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_land_parcels_anchal_mauza' AND object_id = OBJECT_ID(N'dbo.land_parcels'))
+      CREATE INDEX idx_land_parcels_anchal_mauza ON dbo.land_parcels(anchal, mauza);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_land_parcels_khata' AND object_id = OBJECT_ID(N'dbo.land_parcels'))
+      CREATE INDEX idx_land_parcels_khata ON dbo.land_parcels(anchal, mauza, khata_no);
   `);
 }
 
@@ -660,12 +677,24 @@ async function initializePostgresSchema() {
       timestamp TEXT NOT NULL DEFAULT to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
     );
 
+    CREATE TABLE IF NOT EXISTS land_parcels (
+      id SERIAL PRIMARY KEY,
+      anchal TEXT NOT NULL,
+      mauza TEXT NOT NULL,
+      khata_no TEXT NOT NULL,
+      khesra_no TEXT NOT NULL,
+      project_name TEXT DEFAULT '',
+      source_file TEXT DEFAULT ''
+    );
+
     CREATE INDEX IF NOT EXISTS idx_claims_beneficiary_id ON claims(beneficiary_id);
     CREATE INDEX IF NOT EXISTS idx_claims_status ON claims(status);
     CREATE INDEX IF NOT EXISTS idx_claims_anchal ON claims(anchal);
     CREATE INDEX IF NOT EXISTS idx_claims_project ON claims(project_name);
     CREATE INDEX IF NOT EXISTS idx_documents_claim_id ON documents(claim_id);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_claim_id ON audit_logs(claim_id);
+    CREATE INDEX IF NOT EXISTS idx_land_parcels_anchal_mauza ON land_parcels(anchal, mauza);
+    CREATE INDEX IF NOT EXISTS idx_land_parcels_khata ON land_parcels(anchal, mauza, khata_no);
   `);
 
   await db.execDDL(`
@@ -763,12 +792,24 @@ async function initializeSqliteSchema() {
       timestamp TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS land_parcels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      anchal TEXT NOT NULL,
+      mauza TEXT NOT NULL,
+      khata_no TEXT NOT NULL,
+      khesra_no TEXT NOT NULL,
+      project_name TEXT DEFAULT '',
+      source_file TEXT DEFAULT ''
+    );
+
     CREATE INDEX IF NOT EXISTS idx_claims_beneficiary_id ON claims(beneficiary_id);
     CREATE INDEX IF NOT EXISTS idx_claims_status ON claims(status);
     CREATE INDEX IF NOT EXISTS idx_claims_anchal ON claims(anchal);
     CREATE INDEX IF NOT EXISTS idx_claims_project ON claims(project_name);
     CREATE INDEX IF NOT EXISTS idx_documents_claim_id ON documents(claim_id);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_claim_id ON audit_logs(claim_id);
+    CREATE INDEX IF NOT EXISTS idx_land_parcels_anchal_mauza ON land_parcels(anchal, mauza);
+    CREATE INDEX IF NOT EXISTS idx_land_parcels_khata ON land_parcels(anchal, mauza, khata_no);
   `);
 
   await ensureSqliteColumn('claims', 'village', "TEXT DEFAULT ''");

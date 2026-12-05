@@ -1,20 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
+const { loadOptionalEnvFiles } = require('../utils/config');
 
-if (require.main === module && typeof process.loadEnvFile === 'function') {
-  for (const envCandidate of [
+if (require.main === module) {
+  loadOptionalEnvFiles([
     path.resolve(__dirname, '../../../.env'),
     path.resolve(__dirname, '../../.env'),
-  ]) {
-    if (fs.existsSync(envCandidate)) {
-      try {
-        process.loadEnvFile(envCandidate);
-      } catch {
-        // ignore
-      }
-    }
-  }
+  ]);
 }
 
 const { db, UPLOADS_DIR, initializeSchema } = require('./database');

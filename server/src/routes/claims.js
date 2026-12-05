@@ -157,7 +157,8 @@ router.post(
       is_ancestral_claim = 0,
     } = req.body || {};
 
-    const resolvedAnchal = String(block_circle || anchal || '').trim();
+    const resolvedAnchal = String(anchal || block_circle || '').trim();
+    const resolvedBlockCircle = String(block_circle || anchal || '').trim();
     const resolvedLaNumber = String(la_number || award_no || '').trim();
     const resolvedAwardNo = String(award_no || la_number || '').trim();
     const resolvedPlotNumber = String(plot_number || khesra_no || '').trim();
@@ -245,7 +246,7 @@ router.post(
         String(applicable_act || 'RFCTLARR Act, 2013').trim(),
         String(district || 'Madhubani').trim(),
         resolvedAnchal,
-        resolvedAnchal,
+        resolvedBlockCircle,
         String(sub_division || '').trim(),
         String(village || '').trim(),
         String(post_office || '').trim(),
