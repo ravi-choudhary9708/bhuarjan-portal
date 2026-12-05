@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "Bhuarjan Portal — Bihar Land Acquisition Compensation & Disbursement Tracking Platform",
+  "main": "server.js",
   "engines": {
     "node": ">=20.0.0"
   },
