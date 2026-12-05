@@ -35,6 +35,55 @@ router.get(
   })
 );
 
+// List distinct notified projects aggregated with Blocks, Maujas, Khata and Parcel counts
+router.get(
+  '/projects',
+  asyncHandler(async (_req, res) => {
+    const rows = await db.query(
+      `SELECT project_name,
+              anchal,
+              mauza,
+              CAST(COUNT(*) AS INT) AS parcel_count,
+              CAST(COUNT(DISTINCT khata_no) AS INT) AS khata_count
+       FROM land_parcels
+       WHERE project_name IS NOT NULL AND project_name <> ''
+       GROUP BY project_name, anchal, mauza`
+    );
+
+    const byProject = new Map();
+    for (const row of rows) {
+      const name = String(row.project_name || '').trim();
+      if (!name) continue;
+      if (!byProject.has(name)) {
+        byProject.set(name, {
+          project_name: name,
+          blocks: new Set(),
+          mauzas: new Set(),
+          parcel_count: 0,
+          khata_count: 0,
+        });
+      }
+      const entry = byProject.get(name);
+      if (row.anchal) entry.blocks.add(row.anchal);
+      if (row.mauza) entry.mauzas.add(row.mauza);
+      entry.parcel_count += Number(row.parcel_count || 0);
+      entry.khata_count += Number(row.khata_count || 0);
+    }
+
+    const projects = Array.from(byProject.values())
+      .map((entry) => ({
+        project_name: entry.project_name,
+        blocks: Array.from(entry.blocks).sort(naturalCompare),
+        mauzas: Array.from(entry.mauzas).sort(naturalCompare),
+        parcel_count: entry.parcel_count,
+        khata_count: entry.khata_count,
+      }))
+      .sort((a, b) => b.parcel_count - a.parcel_count || naturalCompare(a.project_name, b.project_name));
+
+    return res.json({ projects });
+  })
+);
+
 // List distinct Maujas for a selected Block (Anchal)
 router.get(
   '/mauzas',

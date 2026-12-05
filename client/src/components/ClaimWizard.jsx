@@ -53,12 +53,13 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export default function ClaimWizard({ user, onCancel, onComplete }) {
+export default function ClaimWizard({ user, initialProject = null, onCancel, onComplete }) {
   const { lang, t } = useLanguage();
   const [step, setStep] = useState(1);
   const [error, setError] = useState('');
 
   const initialBlock = ANCHAL_OPTIONS.includes(user?.anchal) ? user.anchal : ANCHAL_OPTIONS[0];
+  const initProjectFields = projectFieldsFromName(initialProject?.project_name);
 
   const [form, setForm] = useState({
     // Step 1: 1 to 14
@@ -81,12 +82,12 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
     payment_mode: 'DBT',
 
     // Step 3: 15.A to 15.D + metadata (Step 1 sets land_block, mauza, khata_no, plot_number)
-    land_block: '',
-    project_select: SEEDED_PROJECTS[0],
-    custom_project: '',
+    land_block: initialProject?.blocks?.length === 1 ? initialProject.blocks[0] : '',
+    project_select: initProjectFields.project_select || SEEDED_PROJECTS[0],
+    custom_project: initProjectFields.custom_project || '',
     applicable_act: APPLICABLE_ACTS[0],
     sanctioned_amount: '',
-    mauza: '',
+    mauza: initialProject?.mauzas?.length === 1 ? initialProject.mauzas[0] : '',
     khata_no: '',
     la_number: '',
     plot_number: '',
@@ -106,7 +107,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
   const [selectedLandMauza, setSelectedLandMauza] = useState('');
   const [selectedLandKhata, setSelectedLandKhata] = useState('');
   const [selectedLandKhesra, setSelectedLandKhesra] = useState('');
-  const [matchedProjectName, setMatchedProjectName] = useState('');
+  const [matchedProjectName, setMatchedProjectName] = useState(initialProject?.project_name || '');
   const [landLoading, setLandLoading] = useState(false);
 
   const [filesByCode, setFilesByCode] = useState({});
@@ -119,12 +120,32 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
     let active = true;
     setLandLoading(true);
     apiRequest('/land-records/blocks')
-      .then((res) => {
+      .then(async (res) => {
         if (!active) return;
         const blocks = res.blocks || [];
         setLandBlocks(blocks);
         if (blocks.length === 0) {
           setLandMode('manual');
+          return;
+        }
+        const preBlock = initialProject?.blocks?.length === 1 ? initialProject.blocks[0] : '';
+        if (preBlock && blocks.some((b) => b.anchal === preBlock)) {
+          setSelectedLandBlock(preBlock);
+          const mauzaRes = await apiRequest(`/land-records/mauzas?block=${encodeURIComponent(preBlock)}`);
+          if (!active) return;
+          const mauzas = mauzaRes.mauzas || [];
+          setLandMauzas(mauzas);
+          const preMauza = initialProject?.mauzas?.length === 1 ? initialProject.mauzas[0] : '';
+          if (preMauza && mauzas.some((m) => m.mauza === preMauza)) {
+            setSelectedLandMauza(preMauza);
+            const parcelRes = await apiRequest(
+              `/land-records/parcels?block=${encodeURIComponent(preBlock)}&mauza=${encodeURIComponent(preMauza)}`
+            );
+            if (!active) return;
+            setLandKhatas(parcelRes.khatas || []);
+            setLandKhesras(parcelRes.khesras || []);
+            setLandRecords(parcelRes.records || []);
+          }
         }
       })
       .catch(() => {
@@ -136,7 +157,7 @@ export default function ClaimWizard({ user, onCancel, onComplete }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialProject]);
 
   async function handleLandBlockChange(blockVal) {
     setSelectedLandBlock(blockVal);

@@ -33,7 +33,14 @@ function getStepIndex(status) {
   return idx >= 0 ? idx : 0;
 }
 
-export default function BeneficiaryDashboard({ user, activeTab, onTabChange, onSelectClaim }) {
+export default function BeneficiaryDashboard({
+  user,
+  activeTab,
+  onTabChange,
+  onSelectClaim,
+  initialProject = null,
+  onClearInitialProject,
+}) {
   const { t, tStatus } = useLanguage();
   const toast = useToast();
 
@@ -113,8 +120,13 @@ export default function BeneficiaryDashboard({ user, activeTab, onTabChange, onS
     return (
       <ClaimWizard
         user={user}
-        onCancel={() => onTabChange('claims')}
+        initialProject={initialProject}
+        onCancel={() => {
+          onClearInitialProject?.();
+          onTabChange('claims');
+        }}
         onComplete={() => {
+          onClearInitialProject?.();
           toast.success(t('recSuccessTitle'));
           loadClaims();
           onTabChange('claims');

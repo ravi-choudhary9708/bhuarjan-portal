@@ -704,5 +704,19 @@ describe('Bhuarjan Portal API', () => {
     assert.equal(filteredRes.status, 200);
     assert.ok(filteredRes.data.khesras.includes('2489 न0, 1114 पु0'));
     assert.ok(filteredRes.data.records.every((r) => r.khata_no === '581'));
+
+    const projectsRes = await jsonFetch('/api/land-records/projects');
+    assert.equal(projectsRes.status, 200);
+    assert.equal(projectsRes.data.projects.length, 5);
+    assert.equal(
+      projectsRes.data.projects.reduce((sum, p) => sum + p.parcel_count, 0),
+      2186
+    );
+    const ringRoad = projectsRes.data.projects.find((p) =>
+      p.project_name.includes('Madhubani Ring Road')
+    );
+    assert.ok(ringRoad);
+    assert.deepEqual(ringRoad.blocks, ['पंडौल', 'रहिका']);
+    assert.equal(ringRoad.parcel_count, 307);
   });
 });

@@ -15,6 +15,7 @@ import {
 import { apiRequest, formatDate, formatINR } from '../utils/api';
 import { formatCompactINR, useLanguage } from '../utils/i18n';
 import BrandLogo from '../components/BrandLogo';
+import ProjectCarousel from '../components/ProjectCarousel';
 import { ConfirmationBadge, StatusBadge } from '../components/StatusBadge';
 import { StatStripSkeleton } from '../components/Skeletons';
 
@@ -31,11 +32,13 @@ function milestoneIndex(status) {
   return idx >= 0 ? idx : 0;
 }
 
-export default function LandingPage({ onGoLogin, onGoRegister }) {
+export default function LandingPage({ onGoLogin, onGoRegister, onApplyProject }) {
   const { lang, t, tStatus } = useLanguage();
   const [stats, setStats] = useState(null);
   const [samples, setSamples] = useState([]);
   const [statsLoading, setStatsLoading] = useState(true);
+  const [projects, setProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
 
   const [query, setQuery] = useState('');
   const [tracking, setTracking] = useState(false);
@@ -52,6 +55,13 @@ export default function LandingPage({ onGoLogin, onGoRegister }) {
       })
       .catch(() => {})
       .finally(() => setStatsLoading(false));
+
+    apiRequest('/land-records/projects')
+      .then((res) => {
+        setProjects(res.projects || []);
+      })
+      .catch(() => {})
+      .finally(() => setProjectsLoading(false));
   }, []);
 
   async function runTrack(searchText) {
@@ -166,6 +176,13 @@ export default function LandingPage({ onGoLogin, onGoRegister }) {
           </div>
         </div>
       </section>
+
+      {/* E-Commerce Style Notified Projects Slider */}
+      <ProjectCarousel
+        projects={projects}
+        loading={projectsLoading}
+        onApplyProject={onApplyProject}
+      />
 
       {/* Live Public Summary Strip */}
       {statsLoading ? (

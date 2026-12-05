@@ -43,8 +43,10 @@ export default function App() {
   const [selectedClaimId, setSelectedClaimId] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [escalationCount, setEscalationCount] = useState(0);
+  const [pendingProject, setPendingProject] = useState(null);
 
   const userRef = useRef(null);
+  const pendingProjectRef = useRef(null);
   const bootstrappingRef = useRef(true);
   const sessionEpochRef = useRef(0);
   const bootAbortRef = useRef(null);
@@ -206,7 +208,9 @@ export default function App() {
       setActiveNav('');
       return;
     }
-    if (user.role === 'beneficiary') setActiveNav('claims');
+    if (user.role === 'beneficiary') {
+      setActiveNav(pendingProjectRef.current ? 'submit' : 'claims');
+    }
     if (user.role === 'officer') setActiveNav('queue');
     if (user.role === 'dm') setActiveNav('overview');
   }, [user]);
@@ -259,6 +263,23 @@ export default function App() {
     if (parseHashRoute(window.location.hash) !== targetRoute) {
       window.location.hash = targetHash;
     }
+  }
+
+  function handleApplyProject(project) {
+    pendingProjectRef.current = project;
+    setPendingProject(project);
+    if (userRef.current?.role === 'beneficiary') {
+      setActiveNav('submit');
+      setRoute('dashboard');
+      window.location.hash = '#/dashboard';
+      return;
+    }
+    navigateAuthRoute('login');
+  }
+
+  function clearPendingProject() {
+    pendingProjectRef.current = null;
+    setPendingProject(null);
   }
 
   function goToLogin() {
@@ -348,6 +369,8 @@ export default function App() {
               activeTab={activeNav || 'claims'}
               onTabChange={setActiveNav}
               onSelectClaim={setSelectedClaimId}
+              initialProject={pendingProject}
+              onClearInitialProject={clearPendingProject}
             />
           ) : user.role === 'officer' ? (
             <OfficerDashboard
@@ -365,7 +388,11 @@ export default function App() {
           )}
         </Suspense>
       ) : (
-        <LandingPage onGoLogin={goToLogin} onGoRegister={goToRegister} />
+        <LandingPage
+          onGoLogin={goToLogin}
+          onGoRegister={goToRegister}
+          onApplyProject={handleApplyProject}
+        />
       )}
 
       {selectedClaimId && user && route === 'dashboard' && (
