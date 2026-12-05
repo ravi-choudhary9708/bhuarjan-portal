@@ -8,7 +8,7 @@ import {
   Send,
   CheckCircle2,
 } from 'lucide-react';
-import { apiRequest, getDocumentViewUrl } from '../utils/api';
+import { apiRequest, fetchProtectedBlob } from '../utils/api';
 import { useLanguage } from '../utils/i18n';
 import { DOC_SLOTS_16 } from '../utils/checkSlip6';
 
@@ -22,6 +22,7 @@ export default function ObjectionFixModal({ claimId, onClose, onResubmitted }) {
   const [documents, setDocuments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [openingDocId, setOpeningDocId] = useState(null);
   const [error, setError] = useState('');
   const [uploadSuccess, setUploadSuccess] = useState('');
 
@@ -191,6 +192,29 @@ export default function ObjectionFixModal({ claimId, onClose, onResubmitted }) {
     }
   }
 
+  async function handleViewProtectedDoc(doc) {
+    setOpeningDocId(doc.id);
+    setError('');
+    try {
+      const blob = await fetchProtectedBlob(doc.id);
+      const url = URL.createObjectURL(blob);
+      const win = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = doc.file_name || 'document.pdf';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setOpeningDocId(null);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
       <div className="bg-white w-full max-w-2xl h-full flex flex-col border-l border-[#E2E8F0] shadow-2xl overflow-hidden">
@@ -276,15 +300,15 @@ export default function ObjectionFixModal({ claimId, onClose, onResubmitted }) {
                         >
                           {doc.verified_status}
                         </span>
-                        <a
-                          href={getDocumentViewUrl(doc.id)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-1.5 rounded border border-[#E2E8F0] text-[#1E3A8A] hover:bg-indigo-50"
+                        <button
+                          type="button"
+                          disabled={openingDocId === doc.id}
+                          onClick={() => handleViewProtectedDoc(doc)}
+                          className="p-1.5 rounded border border-[#E2E8F0] text-[#1E3A8A] hover:bg-indigo-50 disabled:opacity-50"
                           title="View"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
+                        </button>
                       </div>
                     </div>
                   ))}

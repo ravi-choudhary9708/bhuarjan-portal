@@ -2,15 +2,19 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db } = require('../db/database');
 const { signToken, authenticate } = require('../middleware/auth');
+const { isDemoModeEnabled } = require('../utils/config');
 
 const router = express.Router();
 
-// Public demo account metadata (excluding passwords) for easy role switching in prototype
+// Demo account metadata (disabled automatically in strict production unless ENABLE_DEMO_MODE=true)
 router.get('/demo-accounts', (_req, res) => {
+  if (!isDemoModeEnabled()) {
+    return res.json({ enabled: false, accounts: [] });
+  }
   const accounts = db
     .prepare('SELECT id, name, email_or_phone, role, designation, anchal FROM users ORDER BY id ASC')
     .all();
-  res.json({ accounts });
+  return res.json({ enabled: true, accounts });
 });
 
 router.post('/login', (req, res) => {

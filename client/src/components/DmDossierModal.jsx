@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   ExternalLink,
@@ -9,7 +9,8 @@ import {
   Flag,
   Send,
 } from 'lucide-react';
-import { apiRequest, formatDate, formatINR, getStoredToken } from '../utils/api';
+import { apiRequest, formatDate, formatINR } from '../utils/api';
+import { useProtectedDocPreview } from '../utils/useProtectedDocPreview';
 import { useLanguage } from '../utils/i18n';
 import { ConfirmationBadge, StatusBadge } from './StatusBadge';
 import { ClaimLandAcquiredCard, ClaimPersonalBankCard } from './ClaimStructuredSections';
@@ -24,26 +25,17 @@ export default function DmDossierModal({ claimId, onClose, onUpdated, onToast })
 
   // Secure JWT Blob inline document preview state
   const [selectedDocId, setSelectedDocId] = useState(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState('');
-  const [preview, setPreview] = useState(null);
-  const activeBlobUrlRef = useRef('');
+  const selectedDoc = useMemo(
+    () => (data?.documents || []).find((d) => d.id === selectedDocId) || null,
+    [data?.documents, selectedDocId]
+  );
+  const { previewLoading, previewError, preview, resetPreview } =
+    useProtectedDocPreview(selectedDoc);
 
   // DM Direction / Priority Flag state
   const presetDirectives = t('dmDirectivePresets');
   const [directiveText, setDirectiveText] = useState('');
   const [submittingNote, setSubmittingNote] = useState(false);
-
-  function revokePreviewUrl() {
-    if (activeBlobUrlRef.current) {
-      URL.revokeObjectURL(activeBlobUrlRef.current);
-      activeBlobUrlRef.current = '';
-    }
-  }
-
-  useEffect(() => {
-    return () => revokePreviewUrl();
-  }, []);
 
   async function loadDetail(selectFirstDoc = false) {
     setLoading(true);
@@ -64,62 +56,12 @@ export default function DmDossierModal({ claimId, onClose, onUpdated, onToast })
   useEffect(() => {
     setActiveTab('overview');
     setDirectiveText('');
-    setPreview(null);
-    revokePreviewUrl();
+    setSelectedDocId(null);
+    resetPreview();
     if (claimId) {
       loadDetail(true);
     }
-  }, [claimId]);
-
-  useEffect(() => {
-    if (!selectedDocId || !data?.documents) return;
-    const doc = data.documents.find((d) => d.id === selectedDocId);
-    if (!doc) return;
-
-    const controller = new AbortController();
-    let cancelled = false;
-
-    async function loadBlob() {
-      setPreviewLoading(true);
-      setPreviewError('');
-      try {
-        const res = await fetch(`/api/documents/${doc.id}/view`, {
-          headers: {
-            Authorization: `Bearer ${getStoredToken()}`,
-          },
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}));
-          throw new Error(errJson.error || `Failed to load document (${res.status})`);
-        }
-        const blob = await res.blob();
-        if (cancelled) return;
-        revokePreviewUrl();
-        const url = URL.createObjectURL(blob);
-        activeBlobUrlRef.current = url;
-        setPreview({
-          url,
-          mime: blob.type || (doc.file_name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
-          fileName: doc.file_name,
-          docType: doc.doc_type,
-        });
-      } catch (err) {
-        if (!cancelled && err.name !== 'AbortError') {
-          setPreviewError(err.message);
-          setPreview(null);
-        }
-      } finally {
-        if (!cancelled) setPreviewLoading(false);
-      }
-    }
-
-    loadBlob();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [selectedDocId, data?.documents?.length]);
+  }, [claimId, resetPreview]);
 
   async function handleIssueDirective(e) {
     e.preventDefault();

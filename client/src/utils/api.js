@@ -41,6 +41,46 @@ function handleUnauthorizedResponse(path) {
   window.dispatchEvent(new CustomEvent('bhuarjan:unauthorized'));
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+
+async function fetchWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timerId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, options.timeoutMs || REQUEST_TIMEOUT_MS);
+
+  try {
+    return await fetch(url, {
+      ...options,
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Server request timed out. Please check your connection and retry.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 export async function apiRequest(path, options = {}) {
   const token = getStoredToken();
   const headers = { ...(options.headers || {}) };
@@ -54,9 +94,8 @@ export async function apiRequest(path, options = {}) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await fetchWithTimeout(`${API_BASE}${path}`, {
     ...options,
-    cache: 'no-store',
     headers,
   });
 
@@ -64,7 +103,10 @@ export async function apiRequest(path, options = {}) {
     handleUnauthorizedResponse(path);
   }
 
-  const data = await response.json().catch(() => ({}));
+  const contentType = response.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await response.json().catch(() => ({}))
+    : {};
   if (!response.ok) {
     throw new Error(data.error || `Request failed with status ${response.status}`);
   }
@@ -73,9 +115,8 @@ export async function apiRequest(path, options = {}) {
 
 export async function fetchProtectedBlob(docId, signal) {
   const token = getStoredToken();
-  const response = await fetch(`${API_BASE}/documents/${docId}/view`, {
+  const response = await fetchWithTimeout(`${API_BASE}/documents/${docId}/view`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
-    cache: 'no-store',
     signal,
   });
 
@@ -89,11 +130,6 @@ export async function fetchProtectedBlob(docId, signal) {
   }
 
   return await response.blob();
-}
-
-export function getDocumentViewUrl(docId) {
-  const token = getStoredToken();
-  return `${API_BASE}/documents/${docId}/view?token=${encodeURIComponent(token)}`;
 }
 
 export function formatINR(amount) {

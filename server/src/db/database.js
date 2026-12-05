@@ -1,22 +1,90 @@
 const fs = require('fs');
 const path = require('path');
-const Database = require('better-sqlite3');
+
+function openSqliteDatabase(dbPath) {
+  try {
+    const BetterSqlite3 = require('better-sqlite3');
+    return new BetterSqlite3(dbPath);
+  } catch {
+    const { DatabaseSync } = require('node:sqlite');
+    const raw = new DatabaseSync(dbPath);
+    let txDepth = 0;
+
+    return {
+      pragma(statement) {
+        raw.exec(`PRAGMA ${statement}`);
+      },
+      exec(sql) {
+        raw.exec(sql);
+      },
+      close() {
+        raw.close();
+      },
+      prepare(sql) {
+        const stmt = raw.prepare(sql);
+        if (typeof stmt.setAllowBareNamedParameters === 'function') {
+          stmt.setAllowBareNamedParameters(true);
+        }
+        return {
+          get(...params) {
+            const row = stmt.get(...params);
+            return row ? { ...row } : undefined;
+          },
+          all(...params) {
+            return stmt.all(...params).map((r) => ({ ...r }));
+          },
+          run(...params) {
+            return stmt.run(...params);
+          },
+        };
+      },
+      transaction(fn) {
+        return (...args) => {
+          const isOuter = txDepth === 0;
+          const savepoint = `sp_${txDepth}`;
+          txDepth += 1;
+          raw.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
+          try {
+            const result = fn(...args);
+            raw.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
+            return result;
+          } catch (err) {
+            raw.exec(
+              isOuter
+                ? 'ROLLBACK'
+                : `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`
+            );
+            throw err;
+          } finally {
+            txDepth -= 1;
+          }
+        };
+      },
+    };
+  }
+}
 
 const DATA_DIR = path.resolve(__dirname, '../../data');
-const DB_PATH = path.join(DATA_DIR, 'bhuarjan.db');
-const UPLOADS_DIR = path.resolve(__dirname, '../../../uploads');
+const DB_PATH = process.env.BHUARJAN_DB_PATH
+  ? path.resolve(process.env.BHUARJAN_DB_PATH)
+  : path.join(DATA_DIR, 'bhuarjan.db');
+const DB_DIR = path.dirname(DB_PATH);
+const UPLOADS_DIR = process.env.BHUARJAN_UPLOADS_DIR
+  ? path.resolve(process.env.BHUARJAN_UPLOADS_DIR)
+  : path.resolve(__dirname, '../../../uploads');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!fs.existsSync(DB_DIR)) {
+  fs.mkdirSync(DB_DIR, { recursive: true });
 }
 
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-const db = new Database(DB_PATH);
+const db = openSqliteDatabase(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 function ensureColumn(tableName, columnName, columnDef) {
   const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();

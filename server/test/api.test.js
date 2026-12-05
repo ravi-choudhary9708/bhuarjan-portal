@@ -1,0 +1,370 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { after, before, describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bhuarjan-test-'));
+process.env.BHUARJAN_DB_PATH = path.join(tempRoot, 'bhuarjan.test.db');
+process.env.BHUARJAN_UPLOADS_DIR = path.join(tempRoot, 'uploads');
+
+const { db } = require('../src/db/database');
+const { createApp } = require('../src/app');
+
+let server;
+let baseUrl;
+
+async function jsonFetch(urlPath, { method = 'GET', token, body } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    body: body && !(body instanceof FormData) ? JSON.stringify(body) : body,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, headers: res.headers, data };
+}
+
+async function loginAs(identifier, expectedRole) {
+  const res = await jsonFetch('/api/auth/login', {
+    method: 'POST',
+    body: {
+      email_or_phone: identifier,
+      password: 'demo123',
+      expected_role: expectedRole,
+    },
+  });
+  assert.equal(res.status, 200);
+  assert.ok(res.data.token);
+  return res.data.token;
+}
+
+describe('Bhuarjan Portal API', () => {
+  before(async () => {
+    const app = createApp();
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    db.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it('returns health status and privacy-masked public tracking', async () => {
+    const health = await jsonFetch('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.status, 'ok');
+
+    const stats = await jsonFetch('/api/public/stats');
+    assert.equal(stats.status, 200);
+    assert.equal(stats.data.stats.total_claims, 12);
+
+    const tracked = await jsonFetch('/api/public/track?query=BHU-MDB-2026-0001');
+    assert.equal(tracked.status, 200);
+    assert.equal(tracked.data.claim.application_no, 'BHU-MDB-2026-0001');
+    assert.match(tracked.data.claim.account_masked, /^X+\d{4}$/);
+    assert.equal(tracked.data.claim.aadhaar_masked, 'Secured PDF (16.I)');
+    assert.notEqual(tracked.data.claim.beneficiary_masked, 'Ramesh Kumar Mandal');
+  });
+
+  it('enforces role checks and rejects query-string tokens', async () => {
+    const badLogin = await jsonFetch('/api/auth/login', {
+      method: 'POST',
+      body: { email_or_phone: '9876543210', password: 'wrong' },
+    });
+    assert.equal(badLogin.status, 401);
+
+    const roleMismatch = await jsonFetch('/api/auth/login', {
+      method: 'POST',
+      body: {
+        email_or_phone: '9876543210',
+        password: 'demo123',
+        expected_role: 'officer',
+      },
+    });
+    assert.equal(roleMismatch.status, 403);
+
+    const benToken = await loginAs('9876543210', 'beneficiary');
+    const queryTokenRes = await fetch(
+      `${baseUrl}/api/auth/me?token=${encodeURIComponent(benToken)}`
+    );
+    assert.equal(queryTokenRes.status, 401);
+  });
+
+  it('runs end-to-end claim creation, magic-byte check, replacement upload, review, disbursement, and DM escalation', async () => {
+    const benToken = await loginAs('9876543210', 'beneficiary');
+    const officerToken = await loginAs('officer@bhuarjan.bihar.gov.in', 'officer');
+    const dmToken = await loginAs('dm@bhuarjan.bihar.gov.in', 'dm');
+
+    // 1. Create a new claim with custom Anchal & Project
+    const createRes = await jsonFetch('/api/claims', {
+      method: 'POST',
+      token: benToken,
+      body: {
+        beneficiary_name: 'Ramesh Kumar Mandal',
+        father_or_husband_name: 'Late Bindeshwar Mandal',
+        village: 'Sagarpur',
+        post_office: 'Sagarpur',
+        police_station: 'Pandaul',
+        block_circle: 'Madhwapur',
+        sub_division: 'Benipatti',
+        district: 'Madhubani',
+        state: 'Bihar',
+        pincode: '847305',
+        mobile: '9876543210',
+        bank_name: 'State Bank of India',
+        account_no: '30918475612',
+        ifsc_code: 'SBIN0001234',
+        payment_mode: 'DBT',
+        project_name: 'Custom Bypass Corridor',
+        applicable_act: 'RFCTLARR Act, 2013',
+        mauza: 'Madhwapur',
+        la_number: 'LA-CUST-2026-901',
+        plot_number: '777',
+        acquired_rakwa: 5.5,
+        sanctioned_amount: 250000,
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const claimId = createRes.data.claim.id;
+    assert.equal(createRes.data.claim.application_no, 'BHU-MDB-2026-0013');
+
+    // 2. Reject spoofed non-PDF content even with .pdf extension
+    const fakePdfForm = new FormData();
+    fakePdfForm.append('doc_type', '16.A Land Possession Certificate (Original)');
+    fakePdfForm.append(
+      'file',
+      new Blob(['NOT A REAL PDF'], { type: 'application/pdf' }),
+      'spoofed.pdf'
+    );
+    const fakeUpload = await jsonFetch(`/api/claims/${claimId}/documents`, {
+      method: 'POST',
+      token: benToken,
+      body: fakePdfForm,
+    });
+    assert.equal(fakeUpload.status, 400);
+
+    // 3. Upload valid PDF for 16.A
+    const validPdfBytes = '%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n';
+    const realForm1 = new FormData();
+    realForm1.append('doc_type', '16.A Land Possession Certificate (Original)');
+    realForm1.append(
+      'file',
+      new Blob([validPdfBytes], { type: 'application/pdf' }),
+      'lpc-v1.pdf'
+    );
+    const upload1 = await jsonFetch(`/api/claims/${claimId}/documents`, {
+      method: 'POST',
+      token: benToken,
+      body: realForm1,
+    });
+    assert.equal(upload1.status, 201);
+
+    // 4. Officer starts review and raises objection
+    const startReview = await jsonFetch(`/api/claims/${claimId}/review`, {
+      method: 'PATCH',
+      token: officerToken,
+      body: { action: 'start_review' },
+    });
+    assert.equal(startReview.status, 200);
+    assert.equal(startReview.data.claim.status, 'Under Review');
+
+    const raiseObj = await jsonFetch(`/api/claims/${claimId}/review`, {
+      method: 'PATCH',
+      token: officerToken,
+      body: { action: 'raise_objection', officer_remark: 'Please upload clearer 16.A LPC.' },
+    });
+    assert.equal(raiseObj.status, 200);
+    assert.equal(raiseObj.data.claim.status, 'Objection Raised');
+
+    // 5. Beneficiary uploads replacement 16.A PDF -> supersedes v1 (only 1 doc row for 16.A)
+    const realForm2 = new FormData();
+    realForm2.append('doc_type', '16.A Land Possession Certificate (Original)');
+    realForm2.append(
+      'file',
+      new Blob([validPdfBytes], { type: 'application/pdf' }),
+      'lpc-v2.pdf'
+    );
+    const upload2 = await jsonFetch(`/api/claims/${claimId}/documents`, {
+      method: 'POST',
+      token: benToken,
+      body: realForm2,
+    });
+    assert.equal(upload2.status, 201);
+    const replacedDocId = upload2.data.document.id;
+
+    const resubmit = await jsonFetch(`/api/claims/${claimId}/resubmit`, {
+      method: 'PATCH',
+      token: benToken,
+      body: { resolution_note: 'Uploaded clearer LPC v2' },
+    });
+    assert.equal(resubmit.status, 200);
+    assert.equal(resubmit.data.claim.status, 'Submitted');
+
+    const detailAfterReplace = await jsonFetch(`/api/claims/${claimId}`, { token: officerToken });
+    assert.equal(detailAfterReplace.data.documents.length, 1);
+    assert.equal(detailAfterReplace.data.documents[0].file_name, 'lpc-v2.pdf');
+
+    // 6. Officer verifies document, approves claim, and beneficiary upload is now blocked
+    const verifyDoc = await jsonFetch(`/api/documents/${replacedDocId}/verify`, {
+      method: 'PATCH',
+      token: officerToken,
+      body: { verified_status: 'Verified', officer_remark: 'Clear CO seal.' },
+    });
+    assert.equal(verifyDoc.status, 200);
+
+    const approve = await jsonFetch(`/api/claims/${claimId}/review`, {
+      method: 'PATCH',
+      token: officerToken,
+      body: { action: 'approve' },
+    });
+    assert.equal(approve.status, 200);
+    assert.equal(approve.data.claim.status, 'Verified & Approved');
+
+    const blockedUpload = new FormData();
+    blockedUpload.append('doc_type', '16.B Sale Deed / Registered Deed / Khatiyaan');
+    blockedUpload.append(
+      'file',
+      new Blob([validPdfBytes], { type: 'application/pdf' }),
+      'late.pdf'
+    );
+    const postApproveUpload = await jsonFetch(`/api/claims/${claimId}/documents`, {
+      method: 'POST',
+      token: benToken,
+      body: blockedUpload,
+    });
+    assert.equal(postApproveUpload.status, 400);
+
+    // 7. Officer logs disbursement; duplicate UTR is rejected
+    const disburse = await jsonFetch(`/api/claims/${claimId}/disburse`, {
+      method: 'PATCH',
+      token: officerToken,
+      body: {
+        payment_mode: 'DBT',
+        disbursement_ref_no: 'UTR261204TEST999',
+        disbursement_date: '2026-12-04',
+        disbursement_amount: 250000,
+      },
+    });
+    assert.equal(disburse.status, 200);
+    assert.equal(disburse.data.claim.status, 'Disbursed');
+
+    // Attempt duplicate UTR on another approved claim (seeded claim #5 is Verified & Approved)
+    const dupDisburse = await jsonFetch('/api/claims/5/disburse', {
+      method: 'PATCH',
+      token: officerToken,
+      body: {
+        payment_mode: 'DBT',
+        disbursement_ref_no: 'utr261204test999',
+        disbursement_date: '2026-12-04',
+        disbursement_amount: 855000,
+      },
+    });
+    assert.equal(dupDisburse.status, 409);
+
+    // 8. Beneficiary escalates non-receipt; DM logs directive and checks analytics
+    const escalate = await jsonFetch(`/api/claims/${claimId}/confirm-receipt`, {
+      method: 'PATCH',
+      token: benToken,
+      body: { status: 'Not Received', remarks: 'No credit received in passbook' },
+    });
+    assert.equal(escalate.status, 200);
+    assert.equal(escalate.data.claim.beneficiary_confirmed, 'Not Received');
+
+    const dmNote = await jsonFetch(`/api/claims/${claimId}/dm-note`, {
+      method: 'PATCH',
+      token: dmToken,
+      body: { remarks: 'Verify PFMS batch immediately.' },
+    });
+    assert.equal(dmNote.status, 200);
+    assert.ok(dmNote.data.audit_logs.some((l) => l.actor_role === 'dm'));
+
+    const dmAnalytics = await jsonFetch('/api/analytics/dm', { token: dmToken });
+    assert.equal(dmAnalytics.status, 200);
+    assert.equal(dmAnalytics.data.summary.total_claims, 13);
+  });
+
+  it('serves built frontend SPA for non-API routes when client/dist exists', async () => {
+    const distIndex = path.resolve(__dirname, '../../client/dist/index.html');
+    if (!fs.existsSync(distIndex)) return;
+    const res = await fetch(`${baseUrl}/`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /Bhuarjan Portal/i);
+  });
+
+  it('sets security headers, returns JSON 404 for unknown /api routes, and handles malformed JSON safely', async () => {
+    const unknownApi = await jsonFetch('/api/does-not-exist');
+    assert.equal(unknownApi.status, 404);
+    assert.equal(unknownApi.data.error, 'API endpoint not found.');
+    assert.equal(unknownApi.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(unknownApi.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(unknownApi.headers.get('x-powered-by'), null);
+
+    const badJsonRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"broken":',
+    });
+    assert.equal(badJsonRes.status, 400);
+    const badJsonBody = await badJsonRes.json();
+    assert.equal(badJsonBody.error, 'Malformed JSON request body.');
+  });
+
+  it('hides demo accounts when ENABLE_DEMO_MODE=false and enforces rate limiting', async () => {
+    const prevDemo = process.env.ENABLE_DEMO_MODE;
+    process.env.ENABLE_DEMO_MODE = 'false';
+    try {
+      const demoRes = await jsonFetch('/api/auth/demo-accounts');
+      assert.equal(demoRes.status, 200);
+      assert.equal(demoRes.data.enabled, false);
+      assert.deepEqual(demoRes.data.accounts, []);
+    } finally {
+      if (prevDemo === undefined) {
+        delete process.env.ENABLE_DEMO_MODE;
+      } else {
+        process.env.ENABLE_DEMO_MODE = prevDemo;
+      }
+    }
+
+    const { createRateLimiter } = require('../src/middleware/rateLimit');
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 2, keyPrefix: 'test' });
+    let lastStatus = 200;
+    let lastBody = null;
+    const makeRes = () => ({
+      headers: {},
+      set(obj, val) {
+        if (typeof obj === 'string') this.headers[obj] = val;
+        else Object.assign(this.headers, obj);
+      },
+      status(code) {
+        lastStatus = code;
+        return {
+          json(payload) {
+            lastBody = payload;
+          },
+        };
+      },
+    });
+
+    const req = { ip: '127.0.0.99' };
+    limiter(req, makeRes(), () => {});
+    limiter(req, makeRes(), () => {});
+    limiter(req, makeRes(), () => {});
+    assert.equal(lastStatus, 429);
+    assert.ok(lastBody.error);
+  });
+});

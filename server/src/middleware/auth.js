@@ -1,7 +1,23 @@
 const jwt = require('jsonwebtoken');
 const { db } = require('../db/database');
+const { isProduction } = require('../utils/config');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'bhuarjan-bihar-civic-tech-secret-2026';
+const DEV_FALLBACK_SECRET = 'bhuarjan-bihar-civic-tech-secret-2026';
+
+function resolveJwtSecret() {
+  const envSecret = String(process.env.JWT_SECRET || '').trim();
+  if (isProduction()) {
+    if (envSecret.length < 16 || envSecret === DEV_FALLBACK_SECRET) {
+      throw new Error(
+        'Production startup aborted: set a strong JWT_SECRET environment variable (at least 16 characters).'
+      );
+    }
+    return envSecret;
+  }
+  return envSecret || DEV_FALLBACK_SECRET;
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 function signToken(user) {
   return jwt.sign(
@@ -24,8 +40,7 @@ function authenticate(req, res, next) {
   });
 
   const authHeader = req.headers.authorization || '';
-  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const token = bearerToken || (typeof req.query.token === 'string' ? req.query.token.trim() : '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
   if (!token) {
     return res.status(401).json({ error: 'Authentication required. Please log in.' });

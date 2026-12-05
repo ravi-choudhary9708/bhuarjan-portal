@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   UserCheck,
   ShieldCheck,
@@ -7,9 +7,6 @@ import {
   Lock,
   Phone,
   Mail,
-  ChevronDown,
-  ChevronUp,
-  KeyRound,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -41,21 +38,12 @@ const ROLE_TABS = [
 export default function LoginPage({ onLoginSuccess, securityNoticeReason = '', onDismissNotice }) {
   const { t } = useLanguage();
   const [selectedRole, setSelectedRole] = useState('beneficiary');
-  const [demoAccounts, setDemoAccounts] = useState([]);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [demoOpen, setDemoOpen] = useState(false);
-
-  useEffect(() => {
-    apiRequest('/auth/demo-accounts')
-      .then((res) => setDemoAccounts(res.accounts || []))
-      .catch(() => {});
-  }, []);
 
   const activeTab = ROLE_TABS.find((tab) => tab.id === selectedRole) || ROLE_TABS[0];
-  const activeDemoAccount = demoAccounts.find((a) => a.role === selectedRole);
 
   async function performLogin(emailOrPhone, pwd, expectedRole) {
     setError('');
@@ -80,17 +68,6 @@ export default function LoginPage({ onLoginSuccess, securityNoticeReason = '', o
   function handleRoleChange(roleId) {
     setSelectedRole(roleId);
     setError('');
-  }
-
-  function handleFillDemo(account, signInNow = false) {
-    if (!account) return;
-    setSelectedRole(account.role);
-    setIdentifier(account.email_or_phone);
-    setPassword('demo123');
-    setError('');
-    if (signInNow) {
-      performLogin(account.email_or_phone, 'demo123', account.role);
-    }
   }
 
   function handleSubmit(e) {
@@ -223,84 +200,6 @@ export default function LoginPage({ onLoginSuccess, securityNoticeReason = '', o
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
-
-          {/* Collapsible Demo Credentials Helper Box */}
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setDemoOpen((prev) => !prev)}
-              className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-700 hover:bg-slate-100/70 transition-colors"
-            >
-              <span className="inline-flex items-center gap-2">
-                <KeyRound className="w-3.5 h-3.5 text-[#1E3A8A]" />
-                <span>{t('demoHelperTitle')}</span>
-              </span>
-              {demoOpen ? (
-                <ChevronUp className="w-4 h-4 text-slate-500" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500" />
-              )}
-            </button>
-
-            {demoOpen && (
-              <div className="px-4 pb-4 pt-2 border-t border-[#E2E8F0] space-y-3">
-                <p className="text-xs text-slate-500">{t('demoHelperHint')}</p>
-
-                {activeDemoAccount && (
-                  <div className="p-3 rounded-lg bg-white border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900">
-                        {activeDemoAccount.name}
-                      </p>
-                      <p className="text-xs text-slate-500 font-mono truncate">
-                        {activeDemoAccount.email_or_phone} • demo123
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleFillDemo(activeDemoAccount, false)}
-                        className="px-2.5 py-1.5 rounded-md border border-[#E2E8F0] text-xs font-semibold text-[#1E3A8A] hover:bg-indigo-50"
-                      >
-                        {t('demoOneClickFill')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => handleFillDemo(activeDemoAccount, true)}
-                        className="px-2.5 py-1.5 rounded-md bg-[#1E3A8A] text-white text-xs font-semibold hover:bg-[#1E40AF] disabled:opacity-60"
-                      >
-                        {t('demoOneClickSignIn')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-1.5">
-                  {demoAccounts
-                    .filter((a) => a.role !== selectedRole)
-                    .map((acc) => (
-                      <div
-                        key={acc.id}
-                        className="px-3 py-2 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium text-slate-800">{acc.designation}: </span>
-                          <span className="font-mono text-slate-600">{acc.email_or_phone}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleFillDemo(acc, false)}
-                          className="text-[#1E3A8A] font-semibold hover:underline shrink-0"
-                        >
-                          {t('demoOneClickFill')}
-                        </button>
-                      </div>
-                    ))}
-                </div>
-              </div>
-            )}
-          </div>
         </div>
       </div>
     </div>

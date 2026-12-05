@@ -181,8 +181,18 @@ router.post('/', requireRole('beneficiary'), (req, res) => {
   const now = nowTimestamp();
 
   const createTx = db.transaction(() => {
-    const nextNum = (db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM claims').get().next_id);
-    const applicationNo = `BHU-MDB-2026-${String(nextNum).padStart(4, '0')}`;
+    const maxIdRow = db.prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM claims').get();
+    const maxSuffixRow = db
+      .prepare(
+        "SELECT COALESCE(MAX(CAST(SUBSTR(application_no, 14) AS INTEGER)), 0) AS max_seq FROM claims WHERE application_no LIKE 'BHU-MDB-2026-%'"
+      )
+      .get();
+    let nextNum = Math.max(Number(maxIdRow.max_id || 0), Number(maxSuffixRow.max_seq || 0)) + 1;
+    let applicationNo = `BHU-MDB-2026-${String(nextNum).padStart(4, '0')}`;
+    while (db.prepare('SELECT 1 FROM claims WHERE application_no = ?').get(applicationNo)) {
+      nextNum += 1;
+      applicationNo = `BHU-MDB-2026-${String(nextNum).padStart(4, '0')}`;
+    }
 
     const info = db
       .prepare(

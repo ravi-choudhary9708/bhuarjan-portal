@@ -31,10 +31,9 @@ import { StatusBadge } from '../components/StatusBadge';
 import { DmDashboardSkeleton } from '../components/Skeletons';
 import DmDossierModal from '../components/DmDossierModal';
 
-const ANCHAL_OPTIONS = ['All', 'Pandaul', 'Rahika', 'Benipatti', 'Jhanjharpur'];
+const BASE_ANCHALS = ['Pandaul', 'Rahika', 'Benipatti', 'Jhanjharpur'];
 
-const PROJECT_OPTIONS = [
-  'All',
+const BASE_PROJECTS = [
   'NH-527B Highway Expansion',
   'Kosi-Mechi Irrigation Canal',
   'Darbhanga-Madhubani Rail Doubling',
@@ -57,7 +56,10 @@ const PIPELINE_ORDER = [
 ];
 
 function escapeCsvCell(value) {
-  const str = String(value ?? '');
+  let str = String(value ?? '');
+  if (typeof value !== 'number' && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -124,6 +126,22 @@ export default function DmDashboard({ activeTab, refreshKey, onRefresh }) {
       escalations: allClaims.filter(isEscalationOrDelayed).length,
       dm_flagged: allClaims.filter((c) => Number(c.dm_note_count || 0) > 0).length,
     };
+  }, [allClaims]);
+
+  const anchalOptions = useMemo(() => {
+    const set = new Set(BASE_ANCHALS);
+    for (const c of allClaims) {
+      if (c.anchal) set.add(c.anchal);
+    }
+    return ['All', ...Array.from(set)];
+  }, [allClaims]);
+
+  const projectOptions = useMemo(() => {
+    const set = new Set(BASE_PROJECTS);
+    for (const c of allClaims) {
+      if (c.project_name) set.add(c.project_name);
+    }
+    return ['All', ...Array.from(set)];
   }, [allClaims]);
 
   const filteredClaims = useMemo(() => {
@@ -613,7 +631,7 @@ export default function DmDashboard({ activeTab, refreshKey, onRefresh }) {
               onChange={(e) => setAnchalFilter(e.target.value)}
               className="px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg bg-white"
             >
-              {ANCHAL_OPTIONS.map((a) => (
+              {anchalOptions.map((a) => (
                 <option key={a} value={a}>
                   {a === 'All' ? t('offAllAnchals') : a}
                 </option>
@@ -624,7 +642,7 @@ export default function DmDashboard({ activeTab, refreshKey, onRefresh }) {
               onChange={(e) => setProjectFilter(e.target.value)}
               className="px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg bg-white"
             >
-              {PROJECT_OPTIONS.map((p) => (
+              {projectOptions.map((p) => (
                 <option key={p} value={p}>
                   {p === 'All' ? t('offAllProjects') : p}
                 </option>

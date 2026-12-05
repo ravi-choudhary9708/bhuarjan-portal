@@ -13,10 +13,9 @@ import { ConfirmationBadge, StatusBadge } from '../components/StatusBadge';
 import { TableSkeletonRows } from '../components/Skeletons';
 import OfficerInspectModal from '../components/OfficerInspectModal';
 
-const ANCHAL_OPTIONS = ['All', 'Pandaul', 'Rahika', 'Benipatti', 'Jhanjharpur'];
+const BASE_ANCHALS = ['Pandaul', 'Rahika', 'Benipatti', 'Jhanjharpur'];
 
-const PROJECT_OPTIONS = [
-  'All',
+const BASE_PROJECTS = [
   'NH-527B Highway Expansion',
   'Kosi-Mechi Irrigation Canal',
   'Darbhanga-Madhubani Rail Doubling',
@@ -104,6 +103,22 @@ export default function OfficerDashboard({ activeTab, refreshKey }) {
     },
   ];
 
+  const anchalOptions = useMemo(() => {
+    const set = new Set(BASE_ANCHALS);
+    for (const c of allClaims) {
+      if (c.anchal) set.add(c.anchal);
+    }
+    return ['All', ...Array.from(set)];
+  }, [allClaims]);
+
+  const projectOptions = useMemo(() => {
+    const set = new Set(BASE_PROJECTS);
+    for (const c of allClaims) {
+      if (c.project_name) set.add(c.project_name);
+    }
+    return ['All', ...Array.from(set)];
+  }, [allClaims]);
+
   const filteredClaims = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allClaims.filter((c) => {
@@ -120,10 +135,13 @@ export default function OfficerDashboard({ activeTab, refreshKey }) {
         const haystack = [
           c.application_no,
           c.award_no,
+          c.la_number,
           c.beneficiary_name,
           c.khata_no,
           c.khesra_no,
+          c.plot_number,
           c.mauza,
+          c.disbursement_ref_no,
         ]
           .join(' ')
           .toLowerCase();
@@ -200,7 +218,7 @@ export default function OfficerDashboard({ activeTab, refreshKey }) {
               onChange={(e) => setAnchalFilter(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg bg-white"
             >
-              {ANCHAL_OPTIONS.map((a) => (
+              {anchalOptions.map((a) => (
                 <option key={a} value={a}>
                   {a === 'All' ? t('offAllAnchals') : a}
                 </option>
@@ -214,7 +232,7 @@ export default function OfficerDashboard({ activeTab, refreshKey }) {
               onChange={(e) => setProjectFilter(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg bg-white"
             >
-              {PROJECT_OPTIONS.map((p) => (
+              {projectOptions.map((p) => (
                 <option key={p} value={p}>
                   {p === 'All' ? t('offAllProjects') : p}
                 </option>

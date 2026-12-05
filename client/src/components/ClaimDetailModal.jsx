@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   FileText,
@@ -10,7 +10,8 @@ import {
   ShieldAlert,
   AlertTriangle,
 } from 'lucide-react';
-import { apiRequest, formatDate, formatINR, getStoredToken } from '../utils/api';
+import { apiRequest, formatDate, formatINR } from '../utils/api';
+import { useProtectedDocPreview } from '../utils/useProtectedDocPreview';
 import { useLanguage } from '../utils/i18n';
 import { ConfirmationBadge, StatusBadge } from './StatusBadge';
 import { ClaimLandAcquiredCard, ClaimPersonalBankCard } from './ClaimStructuredSections';
@@ -25,28 +26,19 @@ export default function ClaimDetailModal({ claimId, user, onClose }) {
 
   // Secure JWT Blob inline document preview
   const [selectedDocId, setSelectedDocId] = useState(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState('');
-  const [preview, setPreview] = useState(null);
-  const activeBlobUrlRef = useRef('');
-
-  function revokePreviewUrl() {
-    if (activeBlobUrlRef.current) {
-      URL.revokeObjectURL(activeBlobUrlRef.current);
-      activeBlobUrlRef.current = '';
-    }
-  }
-
-  useEffect(() => {
-    return () => revokePreviewUrl();
-  }, []);
+  const selectedDoc = useMemo(
+    () => (data?.documents || []).find((d) => d.id === selectedDocId) || null,
+    [data?.documents, selectedDocId]
+  );
+  const { previewLoading, previewError, preview, resetPreview } =
+    useProtectedDocPreview(selectedDoc);
 
   useEffect(() => {
     if (!claimId) return;
     setLoading(true);
     setError('');
-    setPreview(null);
-    revokePreviewUrl();
+    setSelectedDocId(null);
+    resetPreview();
     apiRequest(`/claims/${claimId}`)
       .then((res) => {
         setData(res);
@@ -56,57 +48,7 @@ export default function ClaimDetailModal({ claimId, user, onClose }) {
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [claimId]);
-
-  useEffect(() => {
-    if (!selectedDocId || !data?.documents) return;
-    const doc = data.documents.find((d) => d.id === selectedDocId);
-    if (!doc) return;
-
-    const controller = new AbortController();
-    let cancelled = false;
-
-    async function fetchBlob() {
-      setPreviewLoading(true);
-      setPreviewError('');
-      try {
-        const res = await fetch(`/api/documents/${doc.id}/view`, {
-          headers: {
-            Authorization: `Bearer ${getStoredToken()}`,
-          },
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}));
-          throw new Error(errJson.error || `Failed to load document (${res.status})`);
-        }
-        const blob = await res.blob();
-        if (cancelled) return;
-        revokePreviewUrl();
-        const url = URL.createObjectURL(blob);
-        activeBlobUrlRef.current = url;
-        setPreview({
-          url,
-          mime: blob.type || (doc.file_name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
-          fileName: doc.file_name,
-          docType: doc.doc_type,
-        });
-      } catch (err) {
-        if (!cancelled && err.name !== 'AbortError') {
-          setPreviewError(err.message);
-          setPreview(null);
-        }
-      } finally {
-        if (!cancelled) setPreviewLoading(false);
-      }
-    }
-
-    fetchBlob();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [selectedDocId, data?.documents?.length]);
+  }, [claimId, resetPreview]);
 
   const claim = data?.claim;
   const documents = data?.documents || [];

@@ -1,7 +1,12 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
+const { db, initializeSchema } = require('./db/database');
 const { seedDatabase } = require('./db/seed');
+const { createRateLimiter } = require('./middleware/rateLimit');
+const { getAllowedCorsOrigins, isDemoModeEnabled } = require('./utils/config');
 const authRoutes = require('./routes/auth');
 const claimRoutes = require('./routes/claims');
 const documentRoutes = require('./routes/documents');
@@ -9,29 +14,98 @@ const analyticsRoutes = require('./routes/analytics');
 const publicRoutes = require('./routes/public');
 
 function createApp() {
-  // Ensure schema and realistic Bihar seed data exist on first boot
-  const seedInfo = seedDatabase({ force: false });
-  if (!seedInfo.skipped) {
-    console.log(`Seeded Bhuarjan Portal database: ${seedInfo.users} users, ${seedInfo.claims} claims.`);
+  if (isDemoModeEnabled()) {
+    const seedInfo = seedDatabase({ force: false });
+    if (!seedInfo.skipped) {
+      console.log(`Seeded Bhuarjan Portal database: ${seedInfo.users} users, ${seedInfo.claims} claims.`);
+    }
+  } else {
+    initializeSchema();
   }
 
   const app = express();
+  app.disable('x-powered-by');
+  app.set(
+    'trust proxy',
+    process.env.TRUST_PROXY !== undefined
+      ? Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY
+      : 1
+  );
 
+  // Baseline HTTP security headers
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    });
+    if (req.secure) {
+      res.set('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+    }
+    next();
+  });
+
+  const configuredOrigins = getAllowedCorsOrigins();
   app.use(
-    cors({
-      origin: ['http://localhost:5173', 'http://127.0.0.1:5173'],
-      credentials: true,
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      if (!origin) {
+        return callback(null, { origin: false });
+      }
+      const host = req.get('host');
+      const sameOrigin = host ? origin === `${req.protocol}://${host}` : false;
+      if (sameOrigin || configuredOrigins.includes(origin)) {
+        return callback(null, { origin: true, credentials: true });
+      }
+      const corsErr = new Error('Origin not allowed by CORS policy.');
+      corsErr.statusCode = 403;
+      return callback(corsErr);
     })
   );
+
   app.use(express.json({ limit: '2mb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      status: 'ok',
-      service: 'Bhuarjan Portal API',
-      timestamp: new Date().toISOString(),
-    });
+  const apiLimiter = createRateLimiter({
+    keyPrefix: 'api',
+    windowMs: 60 * 1000,
+    max: 300,
+    message: 'Too many API requests. Please slow down and retry.',
   });
+  const loginLimiter = createRateLimiter({
+    keyPrefix: 'login',
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: 'Too many login attempts. Please wait 15 minutes and try again.',
+  });
+  const trackLimiter = createRateLimiter({
+    keyPrefix: 'track',
+    windowMs: 60 * 1000,
+    max: 60,
+    message: 'Too many tracking lookups. Please wait a minute and retry.',
+  });
+
+  app.get('/api/health', (_req, res) => {
+    try {
+      const row = db.prepare('SELECT 1 AS ok').get();
+      if (!row || row.ok !== 1) {
+        return res.status(503).json({ status: 'degraded', service: 'Bhuarjan Portal API' });
+      }
+      return res.json({
+        status: 'ok',
+        service: 'Bhuarjan Portal API',
+        demoMode: isDemoModeEnabled(),
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.error('Health check failed:', err);
+      return res.status(503).json({ status: 'error', service: 'Bhuarjan Portal API' });
+    }
+  });
+
+  app.use('/api', apiLimiter);
+  app.use('/api/auth/login', loginLimiter);
+  app.use('/api/public/track', trackLimiter);
 
   app.use('/api/public', publicRoutes);
   app.use('/api/auth', authRoutes);
@@ -39,7 +113,22 @@ function createApp() {
   app.use('/api', documentRoutes);
   app.use('/api/analytics', analyticsRoutes);
 
-  // Centralized error handler (including Multer file upload validation errors)
+  // Explicit 404 for unknown /api routes so SPA fallback never masks API errors
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Serve built React frontend in production if client/dist exists
+  const clientDistDir = path.resolve(__dirname, '../../client/dist');
+  const clientIndexPath = path.join(clientDistDir, 'index.html');
+  if (fs.existsSync(clientIndexPath)) {
+    app.use(express.static(clientDistDir));
+    app.get(/^\/(?!api(?:\/|$)).*/, (_req, res) => {
+      res.sendFile(clientIndexPath);
+    });
+  }
+
+  // Centralized error handler (avoid leaking internal stack/SQL errors in 500s)
   app.use((err, _req, res, _next) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
@@ -47,9 +136,13 @@ function createApp() {
       }
       return res.status(400).json({ error: `Upload error: ${err.message}` });
     }
-    if (err && err.message) {
-      return res.status(400).json({ error: err.message });
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Malformed JSON request body.' });
     }
+    if (err && err.statusCode >= 400 && err.statusCode < 500) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('Unhandled server error:', err);
     return res.status(500).json({ error: 'Unexpected internal server error.' });
   });
 
