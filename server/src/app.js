@@ -56,8 +56,10 @@ async function createApp() {
       if (!origin) {
         return callback(null, { origin: false });
       }
-      const host = req.get('host');
-      const sameOrigin = host ? origin === `${req.protocol}://${host}` : false;
+      const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+      const sameOrigin = host
+        ? origin === `https://${host}` || origin === `http://${host}`
+        : false;
       if (sameOrigin || configuredOrigins.includes(origin)) {
         return callback(null, { origin: true, credentials: true });
       }

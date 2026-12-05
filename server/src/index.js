@@ -16,8 +16,9 @@ loadOptionalEnvFile(path.resolve(__dirname, '../.env'));
 const { db } = require('./db/database');
 const { createApp } = require('./app');
 
-const PORT = Number(process.env.PORT) || 5000;
-const HOST = process.env.HOST || '0.0.0.0';
+const rawPort = process.env.PORT ? String(process.env.PORT).trim() : '';
+const PORT = rawPort ? (/^\d+$/.test(rawPort) ? Number(rawPort) : rawPort) : 5000;
+const HOST = process.env.HOST ? String(process.env.HOST).trim() : '';
 
 let server = null;
 let shuttingDown = false;
@@ -45,11 +46,20 @@ process.on('unhandledRejection', (reason) => {
 
 async function start() {
   const app = await createApp();
-  server = app.listen(PORT, HOST, () => {
+  const onListening = () => {
+    const addrLabel =
+      typeof PORT === 'string'
+        ? PORT
+        : `http://${HOST || '0.0.0.0'}:${PORT}`;
     console.log(
-      `Bhuarjan Portal API listening on http://${HOST}:${PORT} (database: ${db.dialect})`
+      `Bhuarjan Portal API listening on ${addrLabel} (database: ${db.dialect})`
     );
-  });
+  };
+
+  server =
+    HOST && typeof PORT !== 'string'
+      ? app.listen(PORT, HOST, onListening)
+      : app.listen(PORT, onListening);
 }
 
 start().catch(async (err) => {
