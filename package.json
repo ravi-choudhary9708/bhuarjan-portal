@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "Bhuarjan Portal — Bihar Land Acquisition Compensation & Disbursement Tracking Platform",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "concurrently -n API,WEB -c blue,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "dev:server": "npm --prefix server run dev",
@@ -10,7 +13,8 @@
     "seed": "npm --prefix server run seed",
     "user:create": "npm --prefix server run user:create --",
     "test": "npm --prefix server test",
-    "build": "npm --prefix client run build",
+    "install:all": "npm --prefix client install --no-audit --no-fund && npm --prefix server install --omit=dev --omit=optional --no-audit --no-fund",
+    "build": "node -e \"const fs=require('fs'),cp=require('child_process');if(!fs.existsSync('client/node_modules'))cp.execSync('npm --prefix client install --no-audit --no-fund',{stdio:'inherit'});if(!fs.existsSync('server/node_modules'))cp.execSync('npm --prefix server install --omit=dev --omit=optional --no-audit --no-fund',{stdio:'inherit'});\" && npm --prefix client run build",
     "start": "npm --prefix server run start"
   },
   "devDependencies": {
