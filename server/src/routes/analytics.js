@@ -17,23 +17,23 @@ router.get(
 
     const rawSummary = await db.queryOne(
       `SELECT
-         CAST(COUNT(*) AS INTEGER) AS total_claims,
-         CAST(COALESCE(SUM(sanctioned_amount), 0) AS DOUBLE PRECISION) AS total_sanctioned,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS total_disbursed,
-         CAST(COALESCE(SUM(sanctioned_amount), 0) - COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS pending_disbursement_amount,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' AND beneficiary_confirmed = 'Received' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS total_confirmed_received,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Submitted' THEN 1 ELSE 0 END), 0) AS INTEGER) AS submitted_count,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Under Review' THEN 1 ELSE 0 END), 0) AS INTEGER) AS under_review_count,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Objection Raised' THEN 1 ELSE 0 END), 0) AS INTEGER) AS objection_count,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Verified & Approved' THEN 1 ELSE 0 END), 0) AS INTEGER) AS approved_count,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INTEGER) AS disbursed_count,
-         CAST(COALESCE(SUM(CASE WHEN status != 'Disbursed' THEN 1 ELSE 0 END), 0) AS INTEGER) AS unpaid_count,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' AND beneficiary_confirmed = 'Pending' THEN 1 ELSE 0 END), 0) AS INTEGER) AS pending_confirmation_count,
-         CAST(COALESCE(SUM(CASE WHEN beneficiary_confirmed = 'Not Received' THEN 1 ELSE 0 END), 0) AS INTEGER) AS escalation_count,
-         CAST(COALESCE(SUM(CASE WHEN status != 'Disbursed' AND (${daysSinceUpdated}) >= 10 THEN 1 ELSE 0 END), 0) AS INTEGER) AS stalled_count,
-         CAST(COALESCE(SUM(CASE WHEN status != 'Disbursed' AND (${daysSinceCreated}) > 30 THEN 1 ELSE 0 END), 0) AS INTEGER) AS delayed_30d_count,
-         CAST(COALESCE(SUM(CASE WHEN beneficiary_confirmed = 'Not Received' OR (status != 'Disbursed' AND (${daysSinceCreated}) > 30) THEN 1 ELSE 0 END), 0) AS INTEGER) AS escalations_or_delayed_count,
-         (SELECT CAST(COUNT(DISTINCT a.claim_id) AS INTEGER) FROM audit_logs a WHERE a.actor_role = 'dm') AS dm_flagged_count
+         CAST(COUNT(*) AS INT) AS total_claims,
+         CAST(COALESCE(SUM(sanctioned_amount), 0) AS FLOAT) AS total_sanctioned,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS FLOAT) AS total_disbursed,
+         CAST(COALESCE(SUM(sanctioned_amount), 0) - COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS FLOAT) AS pending_disbursement_amount,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' AND beneficiary_confirmed = 'Received' THEN disbursement_amount ELSE 0 END), 0) AS FLOAT) AS total_confirmed_received,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Submitted' THEN 1 ELSE 0 END), 0) AS INT) AS submitted_count,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Under Review' THEN 1 ELSE 0 END), 0) AS INT) AS under_review_count,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Objection Raised' THEN 1 ELSE 0 END), 0) AS INT) AS objection_count,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Verified & Approved' THEN 1 ELSE 0 END), 0) AS INT) AS approved_count,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INT) AS disbursed_count,
+         CAST(COALESCE(SUM(CASE WHEN status != 'Disbursed' THEN 1 ELSE 0 END), 0) AS INT) AS unpaid_count,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' AND beneficiary_confirmed = 'Pending' THEN 1 ELSE 0 END), 0) AS INT) AS pending_confirmation_count,
+         CAST(COALESCE(SUM(CASE WHEN beneficiary_confirmed = 'Not Received' THEN 1 ELSE 0 END), 0) AS INT) AS escalation_count,
+         CAST(COALESCE(SUM(CASE WHEN status != 'Disbursed' AND (${daysSinceUpdated}) >= 10 THEN 1 ELSE 0 END), 0) AS INT) AS stalled_count,
+         CAST(COALESCE(SUM(CASE WHEN status != 'Disbursed' AND (${daysSinceCreated}) > 30 THEN 1 ELSE 0 END), 0) AS INT) AS delayed_30d_count,
+         CAST(COALESCE(SUM(CASE WHEN beneficiary_confirmed = 'Not Received' OR (status != 'Disbursed' AND (${daysSinceCreated}) > 30) THEN 1 ELSE 0 END), 0) AS INT) AS escalations_or_delayed_count,
+         (SELECT CAST(COUNT(DISTINCT a.claim_id) AS INT) FROM audit_logs a WHERE a.actor_role = 'dm') AS dm_flagged_count
        FROM claims`
     );
 
@@ -50,11 +50,11 @@ router.get(
     const byProject = await db.query(
       `SELECT
          project_name,
-         CAST(COUNT(*) AS INTEGER) AS total_claims,
-         CAST(COALESCE(SUM(sanctioned_amount), 0) AS DOUBLE PRECISION) AS sanctioned_amount,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS disbursed_amount,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INTEGER) AS disbursed_claims,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Objection Raised' THEN 1 ELSE 0 END), 0) AS INTEGER) AS objection_claims
+         CAST(COUNT(*) AS INT) AS total_claims,
+         CAST(COALESCE(SUM(sanctioned_amount), 0) AS FLOAT) AS sanctioned_amount,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS FLOAT) AS disbursed_amount,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INT) AS disbursed_claims,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Objection Raised' THEN 1 ELSE 0 END), 0) AS INT) AS objection_claims
        FROM claims
        GROUP BY project_name
        ORDER BY sanctioned_amount DESC`
@@ -63,11 +63,11 @@ router.get(
     const byAnchal = await db.query(
       `SELECT
          anchal,
-         CAST(COUNT(*) AS INTEGER) AS total_claims,
-         CAST(COALESCE(SUM(sanctioned_amount), 0) AS DOUBLE PRECISION) AS sanctioned_amount,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS disbursed_amount,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INTEGER) AS disbursed_claims,
-         CAST(COALESCE(SUM(CASE WHEN beneficiary_confirmed = 'Not Received' THEN 1 ELSE 0 END), 0) AS INTEGER) AS escalations
+         CAST(COUNT(*) AS INT) AS total_claims,
+         CAST(COALESCE(SUM(sanctioned_amount), 0) AS FLOAT) AS sanctioned_amount,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS FLOAT) AS disbursed_amount,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INT) AS disbursed_claims,
+         CAST(COALESCE(SUM(CASE WHEN beneficiary_confirmed = 'Not Received' THEN 1 ELSE 0 END), 0) AS INT) AS escalations
        FROM claims
        GROUP BY anchal
        ORDER BY total_claims DESC, anchal ASC`
@@ -76,21 +76,21 @@ router.get(
     const byStatus = await db.query(
       `SELECT
          status,
-         CAST(COUNT(*) AS INTEGER) AS count,
-         CAST(COALESCE(SUM(sanctioned_amount), 0) AS DOUBLE PRECISION) AS amount
+         CAST(COUNT(*) AS INT) AS count,
+         CAST(COALESCE(SUM(sanctioned_amount), 0) AS FLOAT) AS amount
        FROM claims
        GROUP BY status`
     );
 
     const escalations = await db.query(
-      `SELECT *, CAST(${daysSinceUpdated} AS INTEGER) AS days_since_update
+      `SELECT *, CAST(${daysSinceUpdated} AS INT) AS days_since_update
        FROM claims
        WHERE beneficiary_confirmed = 'Not Received'
        ORDER BY updated_at DESC`
     );
 
     const stalledClaims = await db.query(
-      `SELECT *, CAST(${daysSinceUpdated} AS INTEGER) AS days_stalled
+      `SELECT *, CAST(${daysSinceUpdated} AS INT) AS days_stalled
        FROM claims
        WHERE status != 'Disbursed' AND (${daysSinceUpdated}) >= 10
        ORDER BY days_stalled DESC`

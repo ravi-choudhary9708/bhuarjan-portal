@@ -98,8 +98,9 @@ router.post(
 
       const insertedDoc = await tx.queryOne(
         `INSERT INTO documents (claim_id, doc_type, file_name, file_path, verified_status, officer_remark)
+         ${tx.outputInserted()}
          VALUES ($1, $2, $3, $4, 'Pending', '')
-         RETURNING *`,
+         ${tx.returningAll()}`,
         [claim.id, docType, req.file.originalname, relPath]
       );
 
@@ -198,7 +199,11 @@ router.patch(
 
     const updated = await db.transaction(async (tx) => {
       const row = await tx.queryOne(
-        'UPDATE documents SET verified_status = $1, officer_remark = $2 WHERE id = $3 RETURNING *',
+        `UPDATE documents
+         SET verified_status = $1, officer_remark = $2
+         ${tx.outputInserted()}
+         WHERE id = $3
+         ${tx.returningAll()}`,
         [status, nextRemark, doc.id]
       );
       await recordAuditLog({

@@ -88,8 +88,9 @@ async function main() {
     }
     const inserted = await db.queryOne(
       `INSERT INTO users (name, email_or_phone, password, role, designation, anchal)
+       ${db.outputInsertedId()}
        VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id`,
+       ${db.returningId()}`,
       [
         String(name).trim(),
         cleanIdentifier,

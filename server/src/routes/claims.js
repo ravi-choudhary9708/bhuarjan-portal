@@ -56,19 +56,21 @@ router.get(
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const daysPendingExpr = db.daysSinceExpr('c.created_at');
     const daysSinceUpdateExpr = db.daysSinceExpr('c.updated_at');
+    const top1 = db.limitOneTop();
+    const limit1 = db.limitOneTail();
 
     const rows = await db.query(
       `SELECT
          c.*,
-         (SELECT CAST(COUNT(*) AS INTEGER) FROM documents d WHERE d.claim_id = c.id) AS doc_count,
-         (SELECT CAST(COUNT(*) AS INTEGER) FROM documents d WHERE d.claim_id = c.id AND d.verified_status = 'Objection') AS doc_objections,
-         (SELECT CAST(COUNT(*) AS INTEGER) FROM audit_logs a WHERE a.claim_id = c.id AND a.actor_role = 'dm') AS dm_note_count,
-         (SELECT a.remarks FROM audit_logs a WHERE a.claim_id = c.id AND a.actor_role = 'dm' ORDER BY a.timestamp DESC, a.id DESC LIMIT 1) AS latest_dm_note,
-         (SELECT a.actor_name FROM audit_logs a WHERE a.claim_id = c.id AND a.actor_role = 'officer' ORDER BY a.timestamp DESC, a.id DESC LIMIT 1) AS handled_by,
-         (SELECT a.remarks FROM audit_logs a WHERE a.claim_id = c.id AND a.action IN ('Receipt Confirmed', 'Non-Receipt Escalated') ORDER BY a.timestamp DESC, a.id DESC LIMIT 1) AS receipt_remark,
-         (SELECT a.timestamp FROM audit_logs a WHERE a.claim_id = c.id AND a.action IN ('Receipt Confirmed', 'Non-Receipt Escalated') ORDER BY a.timestamp DESC, a.id DESC LIMIT 1) AS receipt_timestamp,
-         CAST(${daysPendingExpr} AS INTEGER) AS days_pending,
-         CAST(${daysSinceUpdateExpr} AS INTEGER) AS days_since_update
+         (SELECT CAST(COUNT(*) AS INT) FROM documents d WHERE d.claim_id = c.id) AS doc_count,
+         (SELECT CAST(COUNT(*) AS INT) FROM documents d WHERE d.claim_id = c.id AND d.verified_status = 'Objection') AS doc_objections,
+         (SELECT CAST(COUNT(*) AS INT) FROM audit_logs a WHERE a.claim_id = c.id AND a.actor_role = 'dm') AS dm_note_count,
+         (SELECT ${top1} a.remarks FROM audit_logs a WHERE a.claim_id = c.id AND a.actor_role = 'dm' ORDER BY a.timestamp DESC, a.id DESC ${limit1}) AS latest_dm_note,
+         (SELECT ${top1} a.actor_name FROM audit_logs a WHERE a.claim_id = c.id AND a.actor_role = 'officer' ORDER BY a.timestamp DESC, a.id DESC ${limit1}) AS handled_by,
+         (SELECT ${top1} a.remarks FROM audit_logs a WHERE a.claim_id = c.id AND a.action IN ('Receipt Confirmed', 'Non-Receipt Escalated') ORDER BY a.timestamp DESC, a.id DESC ${limit1}) AS receipt_remark,
+         (SELECT ${top1} a.timestamp FROM audit_logs a WHERE a.claim_id = c.id AND a.action IN ('Receipt Confirmed', 'Non-Receipt Escalated') ORDER BY a.timestamp DESC, a.id DESC ${limit1}) AS receipt_timestamp,
+         CAST(${daysPendingExpr} AS INT) AS days_pending,
+         CAST(${daysSinceUpdateExpr} AS INT) AS days_since_update
        FROM claims c
        ${whereClause}
        ORDER BY
@@ -213,13 +215,17 @@ router.post(
     const now = nowTimestamp();
 
     const created = await db.transaction(async (tx) => {
-      if (tx.dialect === 'postgres') {
+      if (tx.dialect === 'mssql') {
+        await tx.execute(
+          "EXEC sp_getapplock @Resource = 'bhuarjan_claim_seq', @LockMode = 'Exclusive', @LockOwner = 'Transaction'"
+        );
+      } else if (tx.dialect === 'postgres') {
         await tx.execute('SELECT pg_advisory_xact_lock(20260601)');
       }
 
-      const maxIdRow = await tx.queryOne('SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) AS max_id FROM claims');
+      const maxIdRow = await tx.queryOne('SELECT CAST(COALESCE(MAX(id), 0) AS INT) AS max_id FROM claims');
       const maxSuffixRow = await tx.queryOne(
-        "SELECT CAST(COALESCE(MAX(CAST(SUBSTR(application_no, 14) AS INTEGER)), 0) AS INTEGER) AS max_seq FROM claims WHERE application_no LIKE 'BHU-MDB-2026-%'"
+        `SELECT CAST(COALESCE(MAX(CAST(${tx.substrExpr('application_no', 14, 10)} AS INT)), 0) AS INT) AS max_seq FROM claims WHERE application_no LIKE 'BHU-MDB-2026-%'`
       );
       let nextNum =
         Math.max(Number(maxIdRow?.max_id || 0), Number(maxSuffixRow?.max_seq || 0)) + 1;
@@ -278,8 +284,9 @@ router.post(
           sanctioned_amount, beneficiary_id, beneficiary_name, father_or_husband_name, mobile, aadhaar_last4,
           bank_name, account_no, ifsc_code, payment_mode, is_joint_jamabandi, is_ancestral_claim,
           status, created_at, updated_at
-        ) VALUES (${placeholders.replace(/\$34, \$35$/, "'Submitted', $34, $35")})
-        RETURNING *`,
+        ) ${tx.outputInserted()}
+        VALUES (${placeholders.replace(/\$34, \$35$/, "'Submitted', $34, $35")})
+        ${tx.returningAll()}`,
         values
       );
 
@@ -379,8 +386,9 @@ router.patch(
              is_ancestral_claim = $26,
              status = 'Submitted',
              updated_at = $27
+         ${tx.outputInserted()}
          WHERE id = $28
-         RETURNING *`,
+         ${tx.returningAll()}`,
         [
           body.beneficiary_name ? String(body.beneficiary_name).trim() : claim.beneficiary_name,
           body.father_or_husband_name
@@ -510,8 +518,9 @@ router.patch(
          SET status = $1,
              officer_remark = $2,
              updated_at = $3
+         ${tx.outputInserted()}
          WHERE id = $4
-         RETURNING *`,
+         ${tx.returningAll()}`,
         [rule.nextStatus, trimmedRemark || rule.defaultRemark, now, claim.id]
       );
 
@@ -596,8 +605,9 @@ router.patch(
              beneficiary_confirmed = 'Pending',
              officer_remark = $5,
              updated_at = $6
+         ${tx.outputInserted()}
          WHERE id = $7
-         RETURNING *`,
+         ${tx.returningAll()}`,
         [mode, cleanRef, dateStr, amount, finalRemark, now, claim.id]
       );
 
@@ -649,8 +659,9 @@ router.patch(
         `UPDATE claims
          SET beneficiary_confirmed = $1,
              updated_at = $2
+         ${tx.outputInserted()}
          WHERE id = $3
-         RETURNING *`,
+         ${tx.returningAll()}`,
         [confirmation, now, claim.id]
       );
 

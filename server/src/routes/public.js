@@ -36,16 +36,16 @@ router.get(
     const diffDays = db.daysBetweenExpr('created_at', 'updated_at');
     const stats = await db.queryOne(
       `SELECT
-         CAST(COUNT(*) AS INTEGER) AS total_claims,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INTEGER) AS disbursed_claims,
-         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS total_amount_disbursed,
+         CAST(COUNT(*) AS INT) AS total_claims,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INT) AS disbursed_claims,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS FLOAT) AS total_amount_disbursed,
          CAST(
            AVG(
              CASE
                WHEN status IN ('Verified & Approved', 'Disbursed')
                THEN CASE WHEN (${diffDays}) > 1.0 THEN (${diffDays}) ELSE 1.0 END
              END
-           ) AS DOUBLE PRECISION
+           ) AS FLOAT
          ) AS avg_verification_days
        FROM claims`
     );
@@ -83,11 +83,14 @@ router.get(
       });
     }
 
+    const top1 = db.limitOneTop();
+    const limit1 = db.limitOneTail();
+
     let claim = await db.queryOne(
-      `SELECT *
+      `SELECT ${top1} *
        FROM claims
        WHERE UPPER(application_no) = UPPER($1) OR UPPER(award_no) = UPPER($2) OR UPPER(la_number) = UPPER($3)
-       LIMIT 1`,
+       ${limit1}`,
       [rawQuery, rawQuery, rawQuery]
     );
 
@@ -97,17 +100,17 @@ router.get(
       if (/^BHU-\d{4}-\d{1,4}$/i.test(rawQuery) && normalizedDigits) {
         const padded = normalizedDigits.padStart(4, '0');
         claim = await db.queryOne(
-          'SELECT * FROM claims WHERE application_no LIKE $1 LIMIT 1',
+          `SELECT ${top1} * FROM claims WHERE application_no LIKE $1 ${limit1}`,
           [`%-${padded}`]
         );
       } else {
         const likeQ = `%${rawQuery}%`;
         claim = await db.queryOne(
-          `SELECT *
+          `SELECT ${top1} *
            FROM claims
            WHERE UPPER(application_no) LIKE UPPER($1) OR UPPER(award_no) LIKE UPPER($2) OR UPPER(la_number) LIKE UPPER($3)
            ORDER BY id ASC
-           LIMIT 1`,
+           ${limit1}`,
           [likeQ, likeQ, likeQ]
         );
       }

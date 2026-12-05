@@ -13,6 +13,53 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+function makeDialectHelpers(dialect) {
+  return {
+    dialect,
+    daysSinceExpr(col) {
+      if (dialect === 'mssql') {
+        return `(DATEDIFF(SECOND, TRY_CONVERT(DATETIME2, ${col}), SYSUTCDATETIME()) / 86400.0)`;
+      }
+      if (dialect === 'postgres') {
+        return `(EXTRACT(EPOCH FROM (NOW() - (${col}::timestamp AT TIME ZONE 'UTC'))) / 86400.0)`;
+      }
+      return `(julianday('now') - julianday(${col}))`;
+    },
+    daysBetweenExpr(startCol, endCol) {
+      if (dialect === 'mssql') {
+        return `(DATEDIFF(SECOND, TRY_CONVERT(DATETIME2, ${startCol}), TRY_CONVERT(DATETIME2, ${endCol})) / 86400.0)`;
+      }
+      if (dialect === 'postgres') {
+        return `(EXTRACT(EPOCH FROM ((${endCol}::timestamp AT TIME ZONE 'UTC') - (${startCol}::timestamp AT TIME ZONE 'UTC'))) / 86400.0)`;
+      }
+      return `(julianday(${endCol}) - julianday(${startCol}))`;
+    },
+    limitOneTop() {
+      return dialect === 'mssql' ? 'TOP 1' : '';
+    },
+    limitOneTail() {
+      return dialect === 'mssql' ? '' : 'LIMIT 1';
+    },
+    substrExpr(col, start, len) {
+      return dialect === 'mssql'
+        ? `SUBSTRING(${col}, ${start}, ${len})`
+        : `SUBSTR(${col}, ${start}, ${len})`;
+    },
+    outputInserted() {
+      return dialect === 'mssql' ? 'OUTPUT INSERTED.*' : '';
+    },
+    returningAll() {
+      return dialect === 'mssql' ? '' : 'RETURNING *';
+    },
+    outputInsertedId() {
+      return dialect === 'mssql' ? 'OUTPUT INSERTED.id' : '';
+    },
+    returningId() {
+      return dialect === 'mssql' ? '' : 'RETURNING id';
+    },
+  };
+}
+
 function resolveSslOption(connectionString) {
   const flag = String(process.env.DATABASE_SSL || '').trim().toLowerCase();
   if (flag === 'true' || flag === '1') {
@@ -41,15 +88,11 @@ function createPgBackend(connectionString) {
     console.error('Unexpected PostgreSQL pool error:', err);
   });
 
+  const helpers = makeDialectHelpers('postgres');
+
   function wrapRunner(executor) {
     return {
-      dialect: 'postgres',
-      daysSinceExpr(col) {
-        return `(EXTRACT(EPOCH FROM (NOW() - (${col}::timestamp AT TIME ZONE 'UTC'))) / 86400.0)`;
-      },
-      daysBetweenExpr(startCol, endCol) {
-        return `(EXTRACT(EPOCH FROM ((${endCol}::timestamp AT TIME ZONE 'UTC') - (${startCol}::timestamp AT TIME ZONE 'UTC'))) / 86400.0)`;
-      },
+      ...helpers,
       async query(sql, params = []) {
         const res = await executor.query(sql, params);
         return res.rows;
@@ -93,6 +136,193 @@ function createPgBackend(connectionString) {
     },
     async close() {
       await pool.end();
+    },
+  };
+}
+
+function translatePgParamsToMssql(sql) {
+  const referencedIndices = [];
+  const seen = new Set();
+  const translated = sql.replace(/\$(\d+)/g, (_match, idxStr) => {
+    const idx = Number(idxStr);
+    if (!seen.has(idx)) {
+      seen.add(idx);
+      referencedIndices.push(idx);
+    }
+    return `@p${idx}`;
+  });
+  return { sql: translated, referencedIndices };
+}
+
+function buildMssqlConfig(rawConn) {
+  const conn = String(rawConn || '').trim();
+  const sslFlag = String(process.env.MSSQL_ENCRYPT || process.env.DATABASE_SSL || '')
+    .trim()
+    .toLowerCase();
+  const trustFlag = String(process.env.MSSQL_TRUST_SERVER_CERTIFICATE || '')
+    .trim()
+    .toLowerCase();
+
+  if (/^(mssql|sqlserver):\/\//i.test(conn)) {
+    const normalized = conn.replace(/^(mssql|sqlserver):\/\//i, 'http://');
+    const u = new URL(normalized);
+    const dbName = u.pathname.replace(/^\//, '') || process.env.MSSQL_DATABASE || 'bhuarjan';
+    const encryptParam = u.searchParams.get('encrypt');
+    const trustParam = u.searchParams.get('trustServerCertificate');
+    const isAzure = /\.database\.windows\.net$/i.test(u.hostname);
+
+    const encrypt =
+      sslFlag === 'true' || encryptParam === 'true'
+        ? true
+        : sslFlag === 'false' || encryptParam === 'false'
+          ? false
+          : isAzure;
+    const trustServerCertificate =
+      trustFlag === 'false' || trustParam === 'false' ? false : true;
+
+    const config = {
+      server: u.hostname,
+      port: Number(u.port) || 1433,
+      database: decodeURIComponent(dbName),
+      user: decodeURIComponent(u.username || ''),
+      password: decodeURIComponent(u.password || ''),
+      pool: {
+        max: Number(process.env.MSSQL_POOL_MAX) || 10,
+        min: 0,
+        idleTimeoutMillis: 30_000,
+      },
+      options: {
+        encrypt,
+        trustServerCertificate,
+        enableArithAbort: true,
+      },
+    };
+
+    const instanceParam = u.searchParams.get('instanceName');
+    if (instanceParam) {
+      config.options.instanceName = instanceParam;
+      delete config.port;
+    }
+    return config;
+  }
+
+  if (conn && /server\s*=/i.test(conn)) {
+    return conn;
+  }
+
+  return {
+    server: process.env.MSSQL_HOST || '127.0.0.1',
+    port: Number(process.env.MSSQL_PORT) || 1433,
+    database: process.env.MSSQL_DATABASE || 'bhuarjan',
+    user: process.env.MSSQL_USER || 'sa',
+    password: process.env.MSSQL_PASSWORD || '',
+    pool: {
+      max: Number(process.env.MSSQL_POOL_MAX) || 10,
+      min: 0,
+      idleTimeoutMillis: 30_000,
+    },
+    options: {
+      encrypt: sslFlag === 'true',
+      trustServerCertificate: trustFlag !== 'false',
+      enableArithAbort: true,
+    },
+  };
+}
+
+function createMssqlBackend(rawConn) {
+  const mssql = require('mssql');
+  const config = buildMssqlConfig(rawConn);
+  const pool = new mssql.ConnectionPool(config);
+  let connectPromise = null;
+
+  pool.on('error', (err) => {
+    console.error('Unexpected MSSQL pool error:', err);
+  });
+
+  async function ensureConnected() {
+    if (pool.connected) return pool;
+    if (!connectPromise) {
+      connectPromise = pool.connect().catch((err) => {
+        connectPromise = null;
+        throw err;
+      });
+    }
+    return connectPromise;
+  }
+
+  const helpers = makeDialectHelpers('mssql');
+
+  function wrapRunner(makeRequest) {
+    return {
+      ...helpers,
+      async query(sql, params = []) {
+        await ensureConnected();
+        const { sql: tSql, referencedIndices } = translatePgParamsToMssql(sql);
+        const req = makeRequest();
+        for (const idx of referencedIndices) {
+          const val = params[idx - 1];
+          req.input(`p${idx}`, val === undefined ? null : val);
+        }
+        const res = await req.query(tSql);
+        return res.recordset || [];
+      },
+      async queryOne(sql, params = []) {
+        const rows = await this.query(sql, params);
+        return rows[0] || null;
+      },
+      async execute(sql, params = []) {
+        await ensureConnected();
+        const { sql: tSql, referencedIndices } = translatePgParamsToMssql(sql);
+        const req = makeRequest();
+        for (const idx of referencedIndices) {
+          const val = params[idx - 1];
+          req.input(`p${idx}`, val === undefined ? null : val);
+        }
+        const res = await req.query(tSql);
+        const rows = res.recordset || [];
+        const affected = Array.isArray(res.rowsAffected)
+          ? res.rowsAffected.reduce((sum, n) => sum + Number(n || 0), 0)
+          : 0;
+        return { rowCount: affected, rows };
+      },
+    };
+  }
+
+  const base = wrapRunner(() => pool.request());
+
+  return {
+    ...base,
+    async execDDL(sql) {
+      await ensureConnected();
+      await pool.request().batch(sql);
+    },
+    async transaction(fn) {
+      await ensureConnected();
+      const sqlTx = new mssql.Transaction(pool);
+      await sqlTx.begin();
+      let rolledBack = false;
+      const txRunner = wrapRunner(() => new mssql.Request(sqlTx));
+      try {
+        const result = await fn(txRunner);
+        await sqlTx.commit();
+        return result;
+      } catch (err) {
+        if (!rolledBack) {
+          rolledBack = true;
+          try {
+            await sqlTx.rollback();
+          } catch {
+            // ignore rollback error
+          }
+        }
+        throw err;
+      }
+    },
+    async close() {
+      if (pool.connected || connectPromise) {
+        await pool.close().catch(() => {});
+        connectPromise = null;
+      }
     },
   };
 }
@@ -154,6 +384,7 @@ function createSqliteBackend(dbPath) {
   raw.pragma('busy_timeout = 5000');
 
   let txDepth = 0;
+  const helpers = makeDialectHelpers('sqlite');
 
   function runQuery(sql, params = []) {
     const prepared = translatePgParamsToSqlite(sql, params);
@@ -162,13 +393,7 @@ function createSqliteBackend(dbPath) {
   }
 
   const runner = {
-    dialect: 'sqlite',
-    daysSinceExpr(col) {
-      return `(julianday('now') - julianday(${col}))`;
-    },
-    daysBetweenExpr(startCol, endCol) {
-      return `(julianday(${endCol}) - julianday(${startCol}))`;
-    },
+    ...helpers,
     async query(sql, params = []) {
       const { stmt, params: bound } = runQuery(sql, params);
       return stmt.all(...bound);
@@ -221,13 +446,23 @@ function createSqliteBackend(dbPath) {
 }
 
 function createDatabase() {
+  const mssqlUrl = String(process.env.MSSQL_URL || '').trim();
   const databaseUrl = String(process.env.DATABASE_URL || '').trim();
+
+  if (
+    mssqlUrl ||
+    process.env.MSSQL_HOST ||
+    /^(mssql|sqlserver):\/\//i.test(databaseUrl) ||
+    /server\s*=/i.test(databaseUrl)
+  ) {
+    return createMssqlBackend(mssqlUrl || databaseUrl);
+  }
   if (databaseUrl) {
     return createPgBackend(databaseUrl);
   }
   if (process.env.NODE_ENV === 'production' && !process.env.BHUARJAN_DB_PATH) {
     throw new Error(
-      'Production startup aborted: set DATABASE_URL (e.g. postgresql://user:pass@host:5432/bhuarjan) in environment variables.'
+      'Production startup aborted: set MSSQL_URL (or DATABASE_URL) in environment variables.'
     );
   }
   return createSqliteBackend(DB_PATH);
@@ -242,6 +477,110 @@ async function ensureSqliteColumn(tableName, columnName, columnDef) {
   if (!exists) {
     await db.execDDL(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
   }
+}
+
+async function initializeMssqlSchema() {
+  await db.execDDL(`
+    IF OBJECT_ID(N'dbo.users', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.users (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        name NVARCHAR(255) NOT NULL,
+        email_or_phone NVARCHAR(255) NOT NULL UNIQUE,
+        password NVARCHAR(255) NOT NULL,
+        role NVARCHAR(32) NOT NULL CHECK(role IN ('beneficiary', 'officer', 'dm')),
+        designation NVARCHAR(255) NOT NULL,
+        anchal NVARCHAR(150) NOT NULL
+      );
+    END;
+
+    IF OBJECT_ID(N'dbo.claims', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.claims (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        application_no NVARCHAR(100) NOT NULL UNIQUE,
+        award_no NVARCHAR(150) NOT NULL,
+        project_name NVARCHAR(255) NOT NULL,
+        district NVARCHAR(150) NOT NULL DEFAULT 'Madhubani',
+        anchal NVARCHAR(150) NOT NULL,
+        mauza NVARCHAR(255) NOT NULL,
+        thana_no NVARCHAR(64) NOT NULL DEFAULT 'N/A',
+        khata_no NVARCHAR(64) NOT NULL DEFAULT N'—',
+        khesra_no NVARCHAR(128) NOT NULL,
+        acquired_area_decimal FLOAT NOT NULL,
+        sanctioned_amount FLOAT NOT NULL,
+        beneficiary_id INT NULL REFERENCES dbo.users(id),
+        beneficiary_name NVARCHAR(255) NOT NULL,
+        father_or_husband_name NVARCHAR(255) NOT NULL,
+        mobile NVARCHAR(32) NOT NULL,
+        aadhaar_last4 NVARCHAR(16) NOT NULL DEFAULT '',
+        bank_name NVARCHAR(255) NOT NULL,
+        account_no NVARCHAR(128) NOT NULL,
+        ifsc_code NVARCHAR(32) NOT NULL,
+        payment_mode NVARCHAR(16) NOT NULL DEFAULT 'DBT' CHECK(payment_mode IN ('DBT', 'Cheque')),
+        status NVARCHAR(64) NOT NULL DEFAULT 'Submitted' CHECK(status IN ('Submitted', 'Under Review', 'Objection Raised', 'Verified & Approved', 'Disbursed')),
+        officer_remark NVARCHAR(MAX) DEFAULT '',
+        disbursement_ref_no NVARCHAR(128) DEFAULT '',
+        disbursement_date NVARCHAR(32) DEFAULT '',
+        disbursement_amount FLOAT DEFAULT 0,
+        beneficiary_confirmed NVARCHAR(32) NOT NULL DEFAULT 'Pending' CHECK(beneficiary_confirmed IN ('Pending', 'Received', 'Not Received')),
+        village NVARCHAR(255) DEFAULT '',
+        post_office NVARCHAR(255) DEFAULT '',
+        police_station NVARCHAR(255) DEFAULT '',
+        block_circle NVARCHAR(150) DEFAULT '',
+        sub_division NVARCHAR(150) DEFAULT '',
+        state NVARCHAR(100) NOT NULL DEFAULT 'Bihar',
+        pincode NVARCHAR(16) DEFAULT '',
+        la_number NVARCHAR(150) DEFAULT '',
+        plot_number NVARCHAR(128) DEFAULT '',
+        acquired_rakwa FLOAT DEFAULT 0,
+        applicable_act NVARCHAR(150) NOT NULL DEFAULT 'RFCTLARR Act, 2013',
+        is_joint_jamabandi INT NOT NULL DEFAULT 0,
+        is_ancestral_claim INT NOT NULL DEFAULT 0,
+        created_at NVARCHAR(32) NOT NULL DEFAULT CONVERT(VARCHAR(19), SYSUTCDATETIME(), 120),
+        updated_at NVARCHAR(32) NOT NULL DEFAULT CONVERT(VARCHAR(19), SYSUTCDATETIME(), 120)
+      );
+    END;
+
+    IF OBJECT_ID(N'dbo.documents', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.documents (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        claim_id INT NOT NULL REFERENCES dbo.claims(id) ON DELETE CASCADE,
+        doc_type NVARCHAR(255) NOT NULL,
+        file_name NVARCHAR(512) NOT NULL,
+        file_path NVARCHAR(1024) NOT NULL,
+        verified_status NVARCHAR(32) NOT NULL DEFAULT 'Pending' CHECK(verified_status IN ('Pending', 'Verified', 'Objection')),
+        officer_remark NVARCHAR(MAX) DEFAULT ''
+      );
+    END;
+
+    IF OBJECT_ID(N'dbo.audit_logs', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.audit_logs (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        claim_id INT NOT NULL REFERENCES dbo.claims(id) ON DELETE CASCADE,
+        actor_name NVARCHAR(255) NOT NULL,
+        actor_role NVARCHAR(64) NOT NULL,
+        action NVARCHAR(255) NOT NULL,
+        remarks NVARCHAR(MAX) DEFAULT '',
+        timestamp NVARCHAR(32) NOT NULL DEFAULT CONVERT(VARCHAR(19), SYSUTCDATETIME(), 120)
+      );
+    END;
+
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_claims_beneficiary_id' AND object_id = OBJECT_ID(N'dbo.claims'))
+      CREATE INDEX idx_claims_beneficiary_id ON dbo.claims(beneficiary_id);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_claims_status' AND object_id = OBJECT_ID(N'dbo.claims'))
+      CREATE INDEX idx_claims_status ON dbo.claims(status);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_claims_anchal' AND object_id = OBJECT_ID(N'dbo.claims'))
+      CREATE INDEX idx_claims_anchal ON dbo.claims(anchal);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_claims_project' AND object_id = OBJECT_ID(N'dbo.claims'))
+      CREATE INDEX idx_claims_project ON dbo.claims(project_name);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_documents_claim_id' AND object_id = OBJECT_ID(N'dbo.documents'))
+      CREATE INDEX idx_documents_claim_id ON dbo.documents(claim_id);
+    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_audit_logs_claim_id' AND object_id = OBJECT_ID(N'dbo.audit_logs'))
+      CREATE INDEX idx_audit_logs_claim_id ON dbo.audit_logs(claim_id);
+  `);
 }
 
 async function initializePostgresSchema() {
@@ -451,7 +790,9 @@ async function initializeSqliteSchema() {
 async function initializeSchema() {
   if (!schemaPromise) {
     schemaPromise = (async () => {
-      if (db.dialect === 'postgres') {
+      if (db.dialect === 'mssql') {
+        await initializeMssqlSchema();
+      } else if (db.dialect === 'postgres') {
         await initializePostgresSchema();
       } else {
         await initializeSqliteSchema();
@@ -479,4 +820,6 @@ module.exports = {
   UPLOADS_DIR,
   initializeSchema,
   translatePgParamsToSqlite,
+  translatePgParamsToMssql,
+  buildMssqlConfig,
 };

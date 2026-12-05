@@ -23,8 +23,9 @@ async function recordAuditLog({
 }) {
   return client.queryOne(
     `INSERT INTO audit_logs (claim_id, actor_name, actor_role, action, remarks, timestamp)
+     ${client.outputInserted()}
      VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING *`,
+     ${client.returningAll()}`,
     [claimId, actorName, actorRole, action, remarks, nowTimestamp()]
   );
 }

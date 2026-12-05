@@ -1,4 +1,5 @@
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { after, before, describe, it } = require('node:test');
@@ -13,7 +14,12 @@ if (process.env.TEST_DATABASE_URL) {
 }
 process.env.BHUARJAN_UPLOADS_DIR = path.join(tempRoot, 'uploads');
 
-const { db, translatePgParamsToSqlite } = require('../src/db/database');
+const {
+  db,
+  translatePgParamsToSqlite,
+  translatePgParamsToMssql,
+  buildMssqlConfig,
+} = require('../src/db/database');
 const { seedDatabase } = require('../src/db/seed');
 const { createApp } = require('../src/app');
 
@@ -335,6 +341,36 @@ describe('Bhuarjan Portal API', () => {
     assert.equal(badJsonRes.status, 400);
     const badJsonBody = await badJsonRes.json();
     assert.equal(badJsonBody.error, 'Malformed JSON request body.');
+
+    // Verify IIS ARR HTTPS proxy header allows same-origin CORS on https:// (using node:http so Host is sent)
+    const iisProxyRes = await new Promise((resolve, reject) => {
+      const target = new URL(baseUrl);
+      const payload = JSON.stringify({ email_or_phone: '9876543210', password: 'demo123' });
+      const req = http.request(
+        {
+          hostname: target.hostname,
+          port: Number(target.port),
+          path: '/api/auth/login',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+            Host: 'portal.example.com',
+            Origin: 'https://portal.example.com',
+            'X-ARR-SSL': '2048|256|CN=portal.example.com',
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+        }
+      );
+      req.on('error', reject);
+      req.write(payload);
+      req.end();
+    });
+    assert.equal(iisProxyRes.status, 200);
+    assert.equal(iisProxyRes.headers['access-control-allow-origin'], 'https://portal.example.com');
   });
 
   it('hides demo accounts when ENABLE_DEMO_MODE=false and enforces rate limiting', async () => {
@@ -436,6 +472,118 @@ describe('Bhuarjan Portal API', () => {
       pgModule.Pool = OrigPool;
       if (prevUrl === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = prevUrl;
+      if (prevCache) require.cache[dbPath] = prevCache;
+      else delete require.cache[dbPath];
+    }
+  });
+
+  it('translates parameters for MSSQL, parses connection strings, and wires mssql Pool/Transaction', async () => {
+    const translated = translatePgParamsToMssql(
+      'SELECT * FROM claims WHERE id = $1 AND (status = $2 OR anchal = $1)',
+      [42, 'Submitted']
+    );
+    assert.equal(
+      translated.sql,
+      'SELECT * FROM claims WHERE id = @p1 AND (status = @p2 OR anchal = @p1)'
+    );
+    assert.deepEqual(translated.referencedIndices, [1, 2]);
+
+    const localCfg = buildMssqlConfig('mssql://sa:Pass%23123@127.0.0.1:1433/bhuarjan');
+    assert.equal(localCfg.server, '127.0.0.1');
+    assert.equal(localCfg.port, 1433);
+    assert.equal(localCfg.database, 'bhuarjan');
+    assert.equal(localCfg.password, 'Pass#123');
+    assert.equal(localCfg.options.encrypt, false);
+    assert.equal(localCfg.options.trustServerCertificate, true);
+
+    const azureCfg = buildMssqlConfig(
+      'mssql://admin:Secret@myserver.database.windows.net:1433/bhuarjan'
+    );
+    assert.equal(azureCfg.options.encrypt, true);
+
+    const mssql = require('mssql');
+    const OrigPool = mssql.ConnectionPool;
+    const OrigTx = mssql.Transaction;
+    const OrigReq = mssql.Request;
+    const calls = [];
+
+    class StubRequest {
+      constructor(ctx) {
+        this.ctx = ctx;
+        this.inputs = {};
+      }
+      input(name, val) {
+        this.inputs[name] = val;
+      }
+      async batch(sql) {
+        calls.push({ kind: 'batch', sql });
+      }
+      async query(sql) {
+        calls.push({ kind: 'query', sql, inputs: this.inputs });
+        return { recordset: [{ id: 9 }], rowsAffected: [1] };
+      }
+    }
+
+    mssql.Request = StubRequest;
+    mssql.Transaction = class StubTransaction {
+      async begin() {
+        calls.push({ kind: 'begin' });
+      }
+      async commit() {
+        calls.push({ kind: 'commit' });
+      }
+      async rollback() {
+        calls.push({ kind: 'rollback' });
+      }
+    };
+    mssql.ConnectionPool = class StubPool {
+      constructor() {
+        this.connected = false;
+      }
+      on() {}
+      async connect() {
+        this.connected = true;
+        return this;
+      }
+      request() {
+        return new StubRequest(this);
+      }
+      async close() {
+        this.connected = false;
+      }
+    };
+
+    const dbPath = require.resolve('../src/db/database');
+    const prevCache = require.cache[dbPath];
+    const prevMssqlUrl = process.env.MSSQL_URL;
+    delete require.cache[dbPath];
+    process.env.MSSQL_URL = 'mssql://sa:Pass123@127.0.0.1:1433/bhuarjan';
+
+    try {
+      const { db: mssqlDb, initializeSchema: initMssqlSchema } = require('../src/db/database');
+      assert.equal(mssqlDb.dialect, 'mssql');
+      assert.equal(mssqlDb.limitOneTop(), 'TOP 1');
+      assert.equal(mssqlDb.limitOneTail(), '');
+      assert.equal(mssqlDb.outputInserted(), 'OUTPUT INSERTED.*');
+      assert.match(mssqlDb.daysSinceExpr('created_at'), /DATEDIFF\(SECOND/);
+      await initMssqlSchema();
+      const row = await mssqlDb.transaction(async (tx) => {
+        return tx.queryOne(
+          `INSERT INTO users (name) ${tx.outputInsertedId()} VALUES ($1) ${tx.returningId()}`,
+          ['Test Raiyat']
+        );
+      });
+      assert.equal(row.id, 9);
+      assert.ok(calls.some((c) => c.kind === 'batch' && /INT IDENTITY\(1,1\) PRIMARY KEY/i.test(c.sql)));
+      assert.ok(calls.some((c) => c.kind === 'begin'));
+      assert.ok(calls.some((c) => c.kind === 'commit'));
+      await mssqlDb.close();
+    } finally {
+      mssql.ConnectionPool = OrigPool;
+      mssql.Transaction = OrigTx;
+      mssql.Request = OrigReq;
+      if (prevMssqlUrl === undefined) delete process.env.MSSQL_URL;
+      else process.env.MSSQL_URL = prevMssqlUrl;
       if (prevCache) require.cache[dbPath] = prevCache;
       else delete require.cache[dbPath];
     }

@@ -83,8 +83,8 @@ const CHECKSLIP_DOC_TYPES = {
 async function seedDatabase({ force = false } = {}) {
   await initializeSchema();
 
-  const existingUsersRow = await db.queryOne('SELECT CAST(COUNT(*) AS INTEGER) AS count FROM users');
-  const existingClaimsRow = await db.queryOne('SELECT CAST(COUNT(*) AS INTEGER) AS count FROM claims');
+  const existingUsersRow = await db.queryOne('SELECT CAST(COUNT(*) AS INT) AS count FROM users');
+  const existingClaimsRow = await db.queryOne('SELECT CAST(COUNT(*) AS INT) AS count FROM claims');
   const existingUsers = Number(existingUsersRow?.count || 0);
   const existingClaims = Number(existingClaimsRow?.count || 0);
 
@@ -94,7 +94,16 @@ async function seedDatabase({ force = false } = {}) {
 
   return db.transaction(async (tx) => {
     if (force) {
-      if (tx.dialect === 'postgres') {
+      if (tx.dialect === 'mssql') {
+        await tx.execute('DELETE FROM audit_logs');
+        await tx.execute('DELETE FROM documents');
+        await tx.execute('DELETE FROM claims');
+        await tx.execute('DELETE FROM users');
+        await tx.execute("DBCC CHECKIDENT ('dbo.audit_logs', RESEED, 0)");
+        await tx.execute("DBCC CHECKIDENT ('dbo.documents', RESEED, 0)");
+        await tx.execute("DBCC CHECKIDENT ('dbo.claims', RESEED, 0)");
+        await tx.execute("DBCC CHECKIDENT ('dbo.users', RESEED, 0)");
+      } else if (tx.dialect === 'postgres') {
         await tx.execute('TRUNCATE TABLE audit_logs, documents, claims, users RESTART IDENTITY CASCADE');
       } else {
         await tx.execute('DELETE FROM audit_logs');
@@ -143,8 +152,9 @@ async function seedDatabase({ force = false } = {}) {
     for (const user of demoUsers) {
       const inserted = await tx.queryOne(
         `INSERT INTO users (name, email_or_phone, password, role, designation, anchal)
+         ${tx.outputInsertedId()}
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id`,
+         ${tx.returningId()}`,
         [user.name, user.email_or_phone, user.password, user.role, user.designation, user.anchal]
       );
       userIds[user.role] = Number(inserted.id);
@@ -691,7 +701,12 @@ async function seedDatabase({ force = false } = {}) {
       'beneficiary_confirmed', 'created_at', 'updated_at',
     ];
     const claimPlaceholders = claimCols.map((_, idx) => `$${idx + 1}`).join(', ');
-    const insertClaimSql = `INSERT INTO claims (${claimCols.join(', ')}) VALUES (${claimPlaceholders}) RETURNING id`;
+    const insertClaimSql = `
+      INSERT INTO claims (${claimCols.join(', ')})
+      ${tx.outputInsertedId()}
+      VALUES (${claimPlaceholders})
+      ${tx.returningId()}
+    `;
 
     const insertDocSql = `
       INSERT INTO documents (claim_id, doc_type, file_name, file_path, verified_status, officer_remark)

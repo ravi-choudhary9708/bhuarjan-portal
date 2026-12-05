@@ -32,8 +32,11 @@ async function createApp() {
       : 1
   );
 
-  // Baseline HTTP security headers
+  // Normalize IIS ARR SSL header so req.protocol / req.secure work behind Windows IIS HTTPS
   app.use((req, res, next) => {
+    if (req.headers['x-arr-ssl'] && !req.headers['x-forwarded-proto']) {
+      req.headers['x-forwarded-proto'] = 'https';
+    }
     res.set({
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'SAMEORIGIN',

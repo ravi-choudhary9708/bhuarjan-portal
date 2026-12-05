@@ -2,6 +2,8 @@
 
 Bihar Land Acquisition Compensation & Disbursement Tracking Platform (Madhubani Check-Slip 6 workflow).
 
+Supports **Microsoft SQL Server (MSSQL / SSMS)**, **PostgreSQL**, and **SQLite** (local dev fallback).
+
 ## Local Development
 
 ```bash
@@ -10,13 +12,21 @@ npm install
 npm --prefix client install
 npm --prefix server install
 
-# Optional: connect to local PostgreSQL by creating .env with DATABASE_URL:
-# DATABASE_URL=postgresql://postgres:yourpassword@127.0.0.1:5432/bhuarjan
-# (If DATABASE_URL is omitted in local dev, it falls back to local SQLite in server/data/bhuarjan.db)
-
 # Run API (:5000) + Vite dev server (:5173)
 npm run dev
 ```
+
+### Connecting to Microsoft SQL Server (SSMS)
+1. In **SQL Server Configuration Manager**, enable **TCP/IP** (port `1433`) and restart the SQL Server service.
+2. In **SSMS**, ensure **SQL Server and Windows Authentication mode** is enabled (Server Properties → Security), create a SQL login (or use `sa`), and run:
+   ```sql
+   CREATE DATABASE bhuarjan;
+   ```
+3. Set `MSSQL_URL` in `.env`:
+   ```env
+   MSSQL_URL=mssql://sa:YourStrongPass123@127.0.0.1:1433/bhuarjan?encrypt=false&trustServerCertificate=true
+   ```
+4. Start the app (`npm run dev`) or seed sample data (`npm run seed`). Tables (`dbo.users`, `dbo.claims`, `dbo.documents`, `dbo.audit_logs`) are created automatically on startup and visible in SSMS.
 
 ## Tests & Build
 
@@ -25,24 +35,14 @@ npm run build
 npm test
 ```
 
-## Production Deployment (PostgreSQL + Docker)
+## Production Deployment
 
-1. Copy `.env.example` to `.env` and set your variables:
-   - **Required**: `NODE_ENV=production`, a strong `JWT_SECRET` (`>= 16` chars), and `DATABASE_URL` (`postgresql://...`).
-   - **Demo vs. Real Mode**:
-     - For a **public demo/showcase**, set `ENABLE_DEMO_MODE=true`.
-     - For **real operations**, keep `ENABLE_DEMO_MODE=false` (default in production) so sample accounts are neither seeded nor exposed, then provision users via CLI:
-       ```bash
-       npm run user:create -- --identifier "officer@example.gov.in" --password "StrongPassword123" --role officer --name "Officer Name" --anchal "Madhubani HQ"
-       ```
-2. **Docker Compose (App + PostgreSQL 16)**:
-   - Set `POSTGRES_PASSWORD` and `DATABASE_URL=postgresql://bhuarjan:<POSTGRES_PASSWORD>@postgres:5432/bhuarjan` in `.env`, then run:
-     ```bash
-     sudo mkdir -p /var/data/bhuarjan/pgdata /var/data/bhuarjan/uploads
-     sudo docker compose up -d --build
-     ```
-   - Create users inside the running container:
-     ```bash
-     sudo docker exec -it bhuarjan npm run user:create -- --identifier "dm@madhubani.gov.in" --password "StrongPassword123" --role dm --name "District Magistrate" --anchal "Madhubani District"
-     ```
-3. **Health Check**: `GET /api/health` returns `200 { status: "ok", database: "postgres" }` when PostgreSQL is reachable.
+1. Copy `.env.example` to `.env` and set `NODE_ENV=production`, a strong `JWT_SECRET` (`>= 16` chars), and your database connection string (`MSSQL_URL` or `DATABASE_URL`).
+2. Keep `ENABLE_DEMO_MODE=false` for real operations and create user accounts via CLI:
+   ```bash
+   npm run user:create -- --identifier "dm@madhubani.gov.in" --password "StrongPassword123" --role dm --name "District Magistrate" --anchal "Madhubani District"
+   ```
+3. **Docker Compose**:
+   - **MSSQL 2022** (needs >= 2 GB RAM): `sudo docker-compose -f docker-compose.mssql.yml up -d --build` (after creating the `bhuarjan` DB or setting `MSSQL_SA_PASSWORD`).
+   - **PostgreSQL 16**: `sudo docker-compose up -d --build`.
+4. **Health Check**: `GET /api/health` returns `200 { status: "ok", database: "mssql" | "postgres" }`.
