@@ -24,7 +24,7 @@ export default function BrandLogo({
       alt={alt}
       onError={() => setImgError(true)}
       draggable={false}
-      className={`object-contain shrink-0 select-none ${className}`}
+      className={`object-contain rounded-lg shrink-0 select-none ${className}`}
     />
   );
 }
