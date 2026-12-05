@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   LogOut,
   LogIn,
+  UserPlus,
   Menu,
   X,
   ShieldCheck,
@@ -23,6 +24,7 @@ export default function Layout({
   onNavChange,
   currentRoute = 'landing',
   onGoLogin,
+  onGoRegister,
   onGoLanding,
   onGoDashboard,
   children,
@@ -204,7 +206,7 @@ export default function Layout({
                     {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
                   </button>
                 </>
-              ) : currentRoute === 'login' ? (
+              ) : currentRoute === 'login' || currentRoute === 'register' ? (
                 <button
                   type="button"
                   onClick={onGoLanding}
@@ -214,14 +216,26 @@ export default function Layout({
                   <span>{t('backToHome')}</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={onGoLogin}
-                  className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[#1E3A8A] hover:bg-[#1E40AF] text-white transition-colors"
-                >
-                  <LogIn className="w-4 h-4" />
-                  <span>{t('loginBtn')}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {onGoRegister && (
+                    <button
+                      type="button"
+                      onClick={onGoRegister}
+                      className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-[#1E3A8A] bg-white border border-[#1E3A8A]/30 hover:bg-blue-50 transition-colors"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>{t('registerBtn')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onGoLogin}
+                    className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[#1E3A8A] hover:bg-[#1E40AF] text-white transition-colors"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>{t('loginBtn')}</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

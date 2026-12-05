@@ -111,6 +111,7 @@ async function createApp() {
 
   app.use('/api', apiLimiter);
   app.use('/api/auth/login', loginLimiter);
+  app.use('/api/auth/register', loginLimiter);
   app.use('/api/public/track', trackLimiter);
 
   app.use('/api/public', publicRoutes);

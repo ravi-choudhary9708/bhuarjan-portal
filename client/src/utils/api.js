@@ -36,7 +36,7 @@ export function setStoredToken(token) {
 }
 
 function handleUnauthorizedResponse(path) {
-  if (path && path.startsWith('/auth/login')) return;
+  if (path && (path.startsWith('/auth/login') || path.startsWith('/auth/register'))) return;
   setStoredToken('');
   window.dispatchEvent(new CustomEvent('bhuarjan:unauthorized'));
 }

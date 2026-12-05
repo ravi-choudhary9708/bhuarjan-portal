@@ -28,6 +28,7 @@ const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
 function parseHashRoute(hashStr = '') {
   const clean = String(hashStr || '').trim().toLowerCase();
   if (clean === '#/login' || clean.startsWith('#/login?')) return 'login';
+  if (clean === '#/register' || clean.startsWith('#/register?')) return 'register';
   if (clean === '#/dashboard' || clean.startsWith('#/dashboard?')) return 'dashboard';
   return 'landing';
 }
@@ -69,11 +70,11 @@ export default function App() {
     const nextRoute = parseHashRoute(window.location.hash);
     const hasSession = Boolean(userRef.current || getStoredToken());
 
-    if (nextRoute === 'login') {
+    if (nextRoute === 'login' || nextRoute === 'register') {
       if (hasSession) {
         clearSessionState('back_to_login');
       }
-      setRoute('login');
+      setRoute(nextRoute);
       return;
     }
 
@@ -123,13 +124,13 @@ export default function App() {
     const initialRoute = parseHashRoute(window.location.hash);
     const token = getStoredToken();
 
-    if (initialRoute === 'login') {
+    if (initialRoute === 'login' || initialRoute === 'register') {
       if (token) {
         clearSessionState('back_to_login');
       }
       bootstrappingRef.current = false;
       setBootstrapping(false);
-      setRoute('login');
+      setRoute(initialRoute);
       return;
     }
 
@@ -149,9 +150,11 @@ export default function App() {
 
     apiRequest('/auth/me', { signal: controller.signal })
       .then((res) => {
+        const currentHashRoute = parseHashRoute(window.location.hash);
         if (
           epoch !== sessionEpochRef.current ||
-          parseHashRoute(window.location.hash) === 'login'
+          currentHashRoute === 'login' ||
+          currentHashRoute === 'register'
         ) {
           return;
         }
@@ -245,16 +248,25 @@ export default function App() {
     return [];
   }, [user, escalationCount, t]);
 
-  function goToLogin() {
+  function navigateAuthRoute(targetRoute) {
     if (userRef.current || getStoredToken()) {
       clearSessionState('back_to_login');
     } else {
       setLogoutNoticeReason('');
     }
-    setRoute('login');
-    if (parseHashRoute(window.location.hash) !== 'login') {
-      window.location.hash = '#/login';
+    setRoute(targetRoute);
+    const targetHash = targetRoute === 'register' ? '#/register' : '#/login';
+    if (parseHashRoute(window.location.hash) !== targetRoute) {
+      window.location.hash = targetHash;
     }
+  }
+
+  function goToLogin() {
+    navigateAuthRoute('login');
+  }
+
+  function goToRegister() {
+    navigateAuthRoute('register');
   }
 
   function goToLanding() {
@@ -305,6 +317,7 @@ export default function App() {
       onNavChange={setActiveNav}
       currentRoute={route}
       onGoLogin={goToLogin}
+      onGoRegister={goToRegister}
       onGoLanding={goToLanding}
       onGoDashboard={goToDashboard}
     >
@@ -312,8 +325,10 @@ export default function App() {
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-12 text-center text-sm text-slate-500">
           Initializing Bhuarjan Portal...
         </div>
-      ) : route === 'login' ? (
+      ) : route === 'login' || route === 'register' ? (
         <LoginPage
+          initialMode={route === 'register' ? 'register' : 'login'}
+          onModeChange={(nextMode) => navigateAuthRoute(nextMode === 'register' ? 'register' : 'login')}
           onLoginSuccess={handleLoginSuccess}
           securityNoticeReason={logoutNoticeReason}
           onDismissNotice={() => setLogoutNoticeReason('')}
@@ -350,7 +365,7 @@ export default function App() {
           )}
         </Suspense>
       ) : (
-        <LandingPage onGoLogin={goToLogin} />
+        <LandingPage onGoLogin={goToLogin} onGoRegister={goToRegister} />
       )}
 
       {selectedClaimId && user && route === 'dashboard' && (

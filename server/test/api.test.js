@@ -588,4 +588,77 @@ describe('Bhuarjan Portal API', () => {
       else delete require.cache[dbPath];
     }
   });
+
+  it('allows beneficiary self-registration, enforces validation and role restriction, and prevents duplicates', async () => {
+    const roleBlocked = await jsonFetch('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Rogue Official',
+        email_or_phone: 'rogue@example.com',
+        password: 'StrongPassword123!',
+        role: 'dm',
+      },
+    });
+    assert.equal(roleBlocked.status, 403);
+
+    const badPass = await jsonFetch('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Test Beneficiary',
+        email_or_phone: '9876501234',
+        password: 'short',
+      },
+    });
+    assert.equal(badPass.status, 400);
+
+    const badIdentifier = await jsonFetch('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Test Beneficiary',
+        email_or_phone: '12345',
+        password: 'StrongPassword123!',
+      },
+    });
+    assert.equal(badIdentifier.status, 400);
+
+    const created = await jsonFetch('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Sita Devi',
+        email_or_phone: '+91 98765-01234',
+        anchal: 'Rahika',
+        password: 'StrongPassword123!',
+      },
+    });
+    assert.equal(created.status, 201);
+    assert.ok(created.data.token);
+    assert.equal(created.data.user.role, 'beneficiary');
+    assert.equal(created.data.user.email_or_phone, '9876501234');
+    assert.equal(created.data.user.anchal, 'Rahika');
+
+    const meRes = await jsonFetch('/api/auth/me', { token: created.data.token });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.user.email_or_phone, '9876501234');
+
+    const dup = await jsonFetch('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Sita Devi Duplicate',
+        email_or_phone: '9876501234',
+        password: 'StrongPassword123!',
+      },
+    });
+    assert.equal(dup.status, 409);
+
+    const loginRes = await jsonFetch('/api/auth/login', {
+      method: 'POST',
+      body: {
+        email_or_phone: '9876501234',
+        password: 'StrongPassword123!',
+        expected_role: 'beneficiary',
+      },
+    });
+    assert.equal(loginRes.status, 200);
+    assert.equal(loginRes.data.user.name, 'Sita Devi');
+  });
 });

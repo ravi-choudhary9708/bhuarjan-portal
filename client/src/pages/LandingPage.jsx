@@ -10,6 +10,7 @@ import {
   Lock,
   AlertTriangle,
   LogIn,
+  UserPlus,
 } from 'lucide-react';
 import { apiRequest, formatDate, formatINR } from '../utils/api';
 import { formatCompactINR, useLanguage } from '../utils/i18n';
@@ -30,7 +31,7 @@ function milestoneIndex(status) {
   return idx >= 0 ? idx : 0;
 }
 
-export default function LandingPage({ onGoLogin }) {
+export default function LandingPage({ onGoLogin, onGoRegister }) {
   const { lang, t, tStatus } = useLanguage();
   const [stats, setStats] = useState(null);
   const [samples, setSamples] = useState([]);
@@ -144,6 +145,16 @@ export default function LandingPage({ onGoLogin }) {
               <LogIn className="w-4 h-4" />
               <span>{t('heroLoginCta')}</span>
             </button>
+            {onGoRegister && (
+              <button
+                type="button"
+                onClick={onGoRegister}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-white border border-[#1E3A8A]/30 hover:bg-blue-50 text-[#1E3A8A] text-sm font-semibold transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{t('heroRegisterCta')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => searchInputRef.current?.focus()}
