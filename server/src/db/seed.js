@@ -80,87 +80,32 @@ const CHECKSLIP_DOC_TYPES = {
   K: '16.K Co-sharers Consent Letter (Original)',
 };
 
-async function seedDatabase({ force = false } = {}) {
-  await initializeSchema();
+function writeClaimSamplePdf(claim, key) {
+  const docType = CHECKSLIP_DOC_TYPES[key];
+  const fileName = `${claim.application_no}-16-${key.toLowerCase()}.pdf`;
+  const filePath = `/uploads/${fileName}`;
+  const absPath = path.join(UPLOADS_DIR, fileName);
 
-  const existingUsersRow = await db.queryOne('SELECT CAST(COUNT(*) AS INT) AS count FROM users');
-  const existingClaimsRow = await db.queryOne('SELECT CAST(COUNT(*) AS INT) AS count FROM claims');
-  const existingUsers = Number(existingUsersRow?.count || 0);
-  const existingClaims = Number(existingClaimsRow?.count || 0);
-
-  if (!force && existingUsers > 0 && existingClaims > 0) {
-    return { skipped: true, users: existingUsers, claims: existingClaims };
+  if (!fs.existsSync(absPath)) {
+    createSamplePdf(absPath, `${docType} — ${claim.application_no}`, [
+      `L.A. Number / Award: ${claim.la_number} (${claim.award_no})`,
+      `Project: ${claim.project_name} (${claim.applicable_act})`,
+      `Raiyat: ${claim.beneficiary_name} (S/o or W/o ${claim.father_or_husband_name})`,
+      `Address: Vill ${claim.village}, PO ${claim.post_office}, PS ${claim.police_station}`,
+      `Block/Circle: ${claim.block_circle}, Sub-Div: ${claim.sub_division}, Dist: ${claim.district}, Bihar - ${claim.pincode}`,
+      `Land Parcel: Mauza ${claim.mauza}, Plot/Khesra ${claim.plot_number}, Rakwa ${claim.acquired_rakwa} Dec`,
+      `Sanctioned Compensation: INR ${claim.sanctioned_amount.toLocaleString('en-IN')}`,
+      key === 'I'
+        ? 'Identity Document: Secured Aadhaar PDF Attachment (Raw number masked for privacy)'
+        : `Document Slot: ${docType} (Sample PDF)`,
+    ]);
   }
 
-  return db.transaction(async (tx) => {
-    if (force) {
-      if (tx.dialect === 'mssql') {
-        await tx.execute('DELETE FROM audit_logs');
-        await tx.execute('DELETE FROM documents');
-        await tx.execute('DELETE FROM claims');
-        await tx.execute('DELETE FROM users');
-        await tx.execute("DBCC CHECKIDENT ('dbo.audit_logs', RESEED, 0)");
-        await tx.execute("DBCC CHECKIDENT ('dbo.documents', RESEED, 0)");
-        await tx.execute("DBCC CHECKIDENT ('dbo.claims', RESEED, 0)");
-        await tx.execute("DBCC CHECKIDENT ('dbo.users', RESEED, 0)");
-      } else if (tx.dialect === 'postgres') {
-        await tx.execute('TRUNCATE TABLE audit_logs, documents, claims, users RESTART IDENTITY CASCADE');
-      } else {
-        await tx.execute('DELETE FROM audit_logs');
-        await tx.execute('DELETE FROM documents');
-        await tx.execute('DELETE FROM claims');
-        await tx.execute('DELETE FROM users');
-        await tx.execute("DELETE FROM sqlite_sequence WHERE name IN ('users', 'claims', 'documents', 'audit_logs')");
-      }
-      for (const entry of fs.readdirSync(UPLOADS_DIR)) {
-        if (entry.endsWith('.pdf')) {
-          fs.unlinkSync(path.join(UPLOADS_DIR, entry));
-        }
-      }
-    }
+  return { docType, fileName, filePath };
+}
 
-    const passwordHash = bcrypt.hashSync('demo123', 10);
-
-    const demoUsers = [
-      {
-        name: 'Ramesh Kumar Mandal',
-        email_or_phone: '9876543210',
-        password: passwordHash,
-        role: 'beneficiary',
-        designation: 'Raiyat / Landowner',
-        anchal: 'Pandaul',
-      },
-      {
-        name: 'Alok Ranjan Verma',
-        email_or_phone: 'officer@bhuarjan.bihar.gov.in',
-        password: passwordHash,
-        role: 'officer',
-        designation: 'DLAO Verification Officer',
-        anchal: 'Madhubani HQ',
-      },
-      {
-        name: 'Dr. Vandana Kumari, IAS',
-        email_or_phone: 'dm@bhuarjan.bihar.gov.in',
-        password: passwordHash,
-        role: 'dm',
-        designation: 'District Magistrate (DM)',
-        anchal: 'Madhubani District',
-      },
-    ];
-
-    const userIds = {};
-    for (const user of demoUsers) {
-      const inserted = await tx.queryOne(
-        `INSERT INTO users (name, email_or_phone, password, role, designation, anchal)
-         ${tx.outputInsertedId()}
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ${tx.returningId()}`,
-        [user.name, user.email_or_phone, user.password, user.role, user.designation, user.anchal]
-      );
-      userIds[user.role] = Number(inserted.id);
-    }
-
-    const seedClaims = [
+function buildSeedClaims(beneficiaryUserId) {
+  return [
       {
         application_no: 'BHU-MDB-2026-0001',
         award_no: 'AWD-NH527B-104',
@@ -184,7 +129,7 @@ async function seedDatabase({ force = false } = {}) {
         acquired_area_decimal: 14.5,
         acquired_rakwa: 14.5,
         sanctioned_amount: 645000,
-        beneficiary_id: userIds.beneficiary,
+        beneficiary_id: beneficiaryUserId,
         beneficiary_name: 'Ramesh Kumar Mandal',
         father_or_husband_name: 'Late Bindeshwar Mandal',
         mobile: '9876543210',
@@ -228,7 +173,7 @@ async function seedDatabase({ force = false } = {}) {
         acquired_area_decimal: 8.25,
         acquired_rakwa: 8.25,
         sanctioned_amount: 396000,
-        beneficiary_id: userIds.beneficiary,
+        beneficiary_id: beneficiaryUserId,
         beneficiary_name: 'Ramesh Kumar Mandal',
         father_or_husband_name: 'Late Bindeshwar Mandal',
         mobile: '9876543210',
@@ -272,7 +217,7 @@ async function seedDatabase({ force = false } = {}) {
         acquired_area_decimal: 11.0,
         acquired_rakwa: 11.0,
         sanctioned_amount: 462000,
-        beneficiary_id: userIds.beneficiary,
+        beneficiary_id: beneficiaryUserId,
         beneficiary_name: 'Ramesh Kumar Mandal',
         father_or_husband_name: 'Late Bindeshwar Mandal',
         mobile: '9876543210',
@@ -316,7 +261,7 @@ async function seedDatabase({ force = false } = {}) {
         acquired_area_decimal: 6.5,
         acquired_rakwa: 6.5,
         sanctioned_amount: 292500,
-        beneficiary_id: userIds.beneficiary,
+        beneficiary_id: beneficiaryUserId,
         beneficiary_name: 'Ramesh Kumar Mandal',
         father_or_husband_name: 'Late Bindeshwar Mandal',
         mobile: '9876543210',
@@ -689,7 +634,99 @@ async function seedDatabase({ force = false } = {}) {
         updated_at: daysAgo(2),
         docKeys: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'I'],
       },
+  ];
+}
+
+function ensureSeedPdfFiles() {
+  for (const claim of buildSeedClaims(null)) {
+    for (const key of claim.docKeys) {
+      writeClaimSamplePdf(claim, key);
+    }
+  }
+}
+
+async function seedDatabase({ force = false } = {}) {
+  await initializeSchema();
+
+  const existingUsersRow = await db.queryOne('SELECT CAST(COUNT(*) AS INT) AS count FROM users');
+  const existingClaimsRow = await db.queryOne('SELECT CAST(COUNT(*) AS INT) AS count FROM claims');
+  const existingUsers = Number(existingUsersRow?.count || 0);
+  const existingClaims = Number(existingClaimsRow?.count || 0);
+
+  if (!force && existingUsers > 0 && existingClaims > 0) {
+    ensureSeedPdfFiles();
+    return { skipped: true, users: existingUsers, claims: existingClaims };
+  }
+
+  return db.transaction(async (tx) => {
+    if (force) {
+      if (tx.dialect === 'mssql') {
+        await tx.execute('DELETE FROM audit_logs');
+        await tx.execute('DELETE FROM documents');
+        await tx.execute('DELETE FROM claims');
+        await tx.execute('DELETE FROM users');
+        await tx.execute("DBCC CHECKIDENT ('dbo.audit_logs', RESEED, 0)");
+        await tx.execute("DBCC CHECKIDENT ('dbo.documents', RESEED, 0)");
+        await tx.execute("DBCC CHECKIDENT ('dbo.claims', RESEED, 0)");
+        await tx.execute("DBCC CHECKIDENT ('dbo.users', RESEED, 0)");
+      } else if (tx.dialect === 'postgres') {
+        await tx.execute('TRUNCATE TABLE audit_logs, documents, claims, users RESTART IDENTITY CASCADE');
+      } else {
+        await tx.execute('DELETE FROM audit_logs');
+        await tx.execute('DELETE FROM documents');
+        await tx.execute('DELETE FROM claims');
+        await tx.execute('DELETE FROM users');
+        await tx.execute("DELETE FROM sqlite_sequence WHERE name IN ('users', 'claims', 'documents', 'audit_logs')");
+      }
+      for (const entry of fs.readdirSync(UPLOADS_DIR)) {
+        if (entry.endsWith('.pdf')) {
+          fs.unlinkSync(path.join(UPLOADS_DIR, entry));
+        }
+      }
+    }
+
+    const passwordHash = bcrypt.hashSync('demo123', 10);
+
+    const demoUsers = [
+      {
+        name: 'Ramesh Kumar Mandal',
+        email_or_phone: '9876543210',
+        password: passwordHash,
+        role: 'beneficiary',
+        designation: 'Raiyat / Landowner',
+        anchal: 'Pandaul',
+      },
+      {
+        name: 'Alok Ranjan Verma',
+        email_or_phone: 'officer@bhuarjan.bihar.gov.in',
+        password: passwordHash,
+        role: 'officer',
+        designation: 'DLAO Verification Officer',
+        anchal: 'Madhubani HQ',
+      },
+      {
+        name: 'Dr. Vandana Kumari, IAS',
+        email_or_phone: 'dm@bhuarjan.bihar.gov.in',
+        password: passwordHash,
+        role: 'dm',
+        designation: 'District Magistrate (DM)',
+        anchal: 'Madhubani District',
+      },
     ];
+
+    const userIds = {};
+    for (const user of demoUsers) {
+      const inserted = await tx.queryOne(
+        `INSERT INTO users (name, email_or_phone, password, role, designation, anchal)
+         ${tx.outputInsertedId()}
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ${tx.returningId()}`,
+        [user.name, user.email_or_phone, user.password, user.role, user.designation, user.anchal]
+      );
+      userIds[user.role] = Number(inserted.id);
+    }
+
+    const seedClaims = buildSeedClaims(userIds.beneficiary);
 
     const claimCols = [
       'application_no', 'award_no', 'la_number', 'project_name', 'applicable_act', 'district',
@@ -725,23 +762,7 @@ async function seedDatabase({ force = false } = {}) {
       const claimId = Number(insertedClaim.id);
 
       for (const key of docKeys) {
-        const docType = CHECKSLIP_DOC_TYPES[key];
-        const fileName = `${claim.application_no}-16-${key.toLowerCase()}.pdf`;
-        const filePath = `/uploads/${fileName}`;
-        const absPath = path.join(UPLOADS_DIR, fileName);
-
-        createSamplePdf(absPath, `${docType} — ${claim.application_no}`, [
-          `L.A. Number / Award: ${claim.la_number} (${claim.award_no})`,
-          `Project: ${claim.project_name} (${claim.applicable_act})`,
-          `Raiyat: ${claim.beneficiary_name} (S/o or W/o ${claim.father_or_husband_name})`,
-          `Address: Vill ${claim.village}, PO ${claim.post_office}, PS ${claim.police_station}`,
-          `Block/Circle: ${claim.block_circle}, Sub-Div: ${claim.sub_division}, Dist: ${claim.district}, Bihar - ${claim.pincode}`,
-          `Land Parcel: Mauza ${claim.mauza}, Plot/Khesra ${claim.plot_number}, Rakwa ${claim.acquired_rakwa} Dec`,
-          `Sanctioned Compensation: INR ${claim.sanctioned_amount.toLocaleString('en-IN')}`,
-          key === 'I'
-            ? 'Identity Document: Secured Aadhaar PDF Attachment (Raw number masked for privacy)'
-            : `Document Slot: ${docType} (Sample PDF)`,
-        ]);
+        const { docType, fileName, filePath } = writeClaimSamplePdf(claim, key);
 
         let verifiedStatus = 'Pending';
         let docRemark = '';

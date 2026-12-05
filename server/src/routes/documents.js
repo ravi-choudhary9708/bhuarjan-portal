@@ -16,9 +16,10 @@ const router = express.Router();
 
 function unlinkIfInsideUploads(relOrAbsPath) {
   if (!relOrAbsPath) return;
+  const normalized = String(relOrAbsPath).replace(/\\/g, '/');
   const resolved = path.isAbsolute(relOrAbsPath)
     ? path.resolve(relOrAbsPath)
-    : path.resolve(UPLOADS_DIR, path.basename(relOrAbsPath));
+    : path.resolve(UPLOADS_DIR, path.basename(normalized));
   if (resolved.startsWith(UPLOADS_DIR) && fs.existsSync(resolved)) {
     fs.unlinkSync(resolved);
   }
@@ -151,7 +152,7 @@ router.get(
       return res.status(403).json({ error: 'Access denied to this document.' });
     }
 
-    const fileName = path.basename(doc.file_path);
+    const fileName = path.basename(String(doc.file_path || '').replace(/\\/g, '/'));
     const absPath = path.resolve(UPLOADS_DIR, fileName);
     if (!absPath.startsWith(UPLOADS_DIR) || !fs.existsSync(absPath)) {
       return res.status(404).json({ error: 'Stored file missing on disk.' });
