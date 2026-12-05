@@ -13,14 +13,14 @@ const documentRoutes = require('./routes/documents');
 const analyticsRoutes = require('./routes/analytics');
 const publicRoutes = require('./routes/public');
 
-function createApp() {
+async function createApp() {
   if (isDemoModeEnabled()) {
-    const seedInfo = seedDatabase({ force: false });
+    const seedInfo = await seedDatabase({ force: false });
     if (!seedInfo.skipped) {
       console.log(`Seeded Bhuarjan Portal database: ${seedInfo.users} users, ${seedInfo.claims} claims.`);
     }
   } else {
-    initializeSchema();
+    await initializeSchema();
   }
 
   const app = express();
@@ -85,15 +85,16 @@ function createApp() {
     message: 'Too many tracking lookups. Please wait a minute and retry.',
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     try {
-      const row = db.prepare('SELECT 1 AS ok').get();
-      if (!row || row.ok !== 1) {
+      const row = await db.queryOne('SELECT 1 AS ok');
+      if (!row || Number(row.ok) !== 1) {
         return res.status(503).json({ status: 'degraded', service: 'Bhuarjan Portal API' });
       }
       return res.json({
         status: 'ok',
         service: 'Bhuarjan Portal API',
+        database: db.dialect,
         demoMode: isDemoModeEnabled(),
         timestamp: new Date().toISOString(),
       });
@@ -132,7 +133,9 @@ function createApp() {
   app.use((err, _req, res, _next) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ error: 'File size exceeds 5 MB limit. Please compress and retry.' });
+        return res
+          .status(400)
+          .json({ error: 'File size exceeds 5 MB limit. Please compress and retry.' });
       }
       return res.status(400).json({ error: `Upload error: ${err.message}` });
     }

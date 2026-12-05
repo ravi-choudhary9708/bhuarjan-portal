@@ -18,30 +18,42 @@ const { createApp } = require('./app');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = process.env.HOST || '0.0.0.0';
-const app = createApp();
 
-const server = app.listen(PORT, HOST, () => {
-  console.log(`Bhuarjan Portal API listening on http://${HOST}:${PORT}`);
-});
-
+let server = null;
 let shuttingDown = false;
-function gracefulShutdown(signal) {
+
+async function gracefulShutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`Received ${signal}; shutting down Bhuarjan Portal gracefully...`);
-  server.close(() => {
-    try {
-      db.close();
-    } catch {
-      // ignore close errors during shutdown
-    }
-    process.exit(0);
-  });
-  setTimeout(() => process.exit(1), 10_000).unref();
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  await db.close().catch(() => {});
+  process.exit(0);
 }
 
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => {
+  gracefulShutdown('SIGINT');
+});
+process.on('SIGTERM', () => {
+  gracefulShutdown('SIGTERM');
+});
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled promise rejection:', reason);
+});
+
+async function start() {
+  const app = await createApp();
+  server = app.listen(PORT, HOST, () => {
+    console.log(
+      `Bhuarjan Portal API listening on http://${HOST}:${PORT} (database: ${db.dialect})`
+    );
+  });
+}
+
+start().catch(async (err) => {
+  console.error('Failed to start Bhuarjan Portal API:', err);
+  await db.close().catch(() => {});
+  process.exit(1);
 });

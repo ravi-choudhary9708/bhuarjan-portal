@@ -21,7 +21,6 @@ RUN npm --prefix client run build \
 ENV NODE_ENV=production
 ENV PORT=5000
 ENV HOST=0.0.0.0
-ENV BHUARJAN_DB_PATH=/data/bhuarjan.db
 ENV BHUARJAN_UPLOADS_DIR=/data/uploads
 
 RUN mkdir -p /data/uploads

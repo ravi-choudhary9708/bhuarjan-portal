@@ -4,7 +4,13 @@ const express = require('express');
 const { db, UPLOADS_DIR } = require('../db/database');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { uploadBeneficiaryPdf, uploadVoucher, hasValidMagicBytes } = require('../middleware/upload');
-const { canAccessClaim, nowTimestamp, recordAuditLog } = require('../utils/claimHelpers');
+const {
+  asyncHandler,
+  canAccessClaim,
+  nowTimestamp,
+  parsePositiveId,
+  recordAuditLog,
+} = require('../utils/claimHelpers');
 
 const router = express.Router();
 
@@ -27,163 +33,187 @@ function selectUploadMiddleware(req, res, next) {
 }
 
 // Upload a supporting document for a claim
-router.post('/claims/:id/documents', authenticate, selectUploadMiddleware, (req, res) => {
-  const claim = db.prepare('SELECT * FROM claims WHERE id = ?').get(req.params.id);
-  if (!claim) {
-    unlinkIfInsideUploads(req.file?.path);
-    return res.status(404).json({ error: 'Claim not found.' });
-  }
-  if (!canAccessClaim(req.user, claim)) {
-    unlinkIfInsideUploads(req.file?.path);
-    return res.status(403).json({ error: 'You cannot upload documents for this claim.' });
-  }
-  if (req.user.role === 'beneficiary' && !['Submitted', 'Objection Raised'].includes(claim.status)) {
-    unlinkIfInsideUploads(req.file?.path);
-    return res.status(400).json({
-      error: 'Documents can only be uploaded while a claim is Submitted or Objection Raised.',
-    });
-  }
-  if (!req.file) {
-    return res.status(400).json({
-      error:
-        req.user.role === 'officer'
-          ? 'Please attach a PDF, JPG, or PNG file.'
-          : 'Please attach a PDF file (.pdf). / कृपया एक PDF फ़ाइल संलग्न करें।',
-    });
-  }
+router.post(
+  '/claims/:id/documents',
+  authenticate,
+  selectUploadMiddleware,
+  asyncHandler(async (req, res) => {
+    const claimId = parsePositiveId(req.params.id);
+    const claim = claimId
+      ? await db.queryOne('SELECT * FROM claims WHERE id = $1', [claimId])
+      : null;
 
-  const uploadMode = req.user.role === 'officer' ? 'voucher' : 'pdf';
-  if (!hasValidMagicBytes(req.file.path, uploadMode)) {
-    unlinkIfInsideUploads(req.file.path);
-    return res.status(400).json({
-      error:
-        uploadMode === 'voucher'
-          ? 'Uploaded file content does not match a valid PDF, JPG, or PNG signature.'
-          : 'Uploaded file is not a valid PDF document (%PDF- signature required).',
-    });
-  }
-
-  const docType = String(req.body.doc_type || 'Supporting Document').trim();
-  const slotMatch = docType.match(/^(16\.[A-K])\b/i);
-  const slotPrefix = slotMatch ? slotMatch[1].toUpperCase() : '';
-  const relPath = `/uploads/${req.file.filename}`;
-
-  const { doc, replacedPaths } = db.transaction(() => {
-    const staleDocs = slotPrefix
-      ? db
-          .prepare('SELECT id, file_path, file_name FROM documents WHERE claim_id = ? AND UPPER(doc_type) LIKE ?')
-          .all(claim.id, `${slotPrefix}%`)
-      : [];
-
-    if (staleDocs.length > 0) {
-      const deleteStmt = db.prepare('DELETE FROM documents WHERE id = ?');
-      for (const stale of staleDocs) {
-        deleteStmt.run(stale.id);
-      }
+    if (!claim) {
+      unlinkIfInsideUploads(req.file?.path);
+      return res.status(404).json({ error: 'Claim not found.' });
+    }
+    if (!canAccessClaim(req.user, claim)) {
+      unlinkIfInsideUploads(req.file?.path);
+      return res.status(403).json({ error: 'You cannot upload documents for this claim.' });
+    }
+    if (req.user.role === 'beneficiary' && !['Submitted', 'Objection Raised'].includes(claim.status)) {
+      unlinkIfInsideUploads(req.file?.path);
+      return res.status(400).json({
+        error: 'Documents can only be uploaded while a claim is Submitted or Objection Raised.',
+      });
+    }
+    if (!req.file) {
+      return res.status(400).json({
+        error:
+          req.user.role === 'officer'
+            ? 'Please attach a PDF, JPG, or PNG file.'
+            : 'Please attach a PDF file (.pdf). / कृपया एक PDF फ़ाइल संलग्न करें।',
+      });
     }
 
-    const info = db
-      .prepare(
+    const uploadMode = req.user.role === 'officer' ? 'voucher' : 'pdf';
+    if (!hasValidMagicBytes(req.file.path, uploadMode)) {
+      unlinkIfInsideUploads(req.file.path);
+      return res.status(400).json({
+        error:
+          uploadMode === 'voucher'
+            ? 'Uploaded file content does not match a valid PDF, JPG, or PNG signature.'
+            : 'Uploaded file is not a valid PDF document (%PDF- signature required).',
+      });
+    }
+
+    const docType = String(req.body.doc_type || 'Supporting Document').trim();
+    const slotMatch = docType.match(/^(16\.[A-K])\b/i);
+    const slotPrefix = slotMatch ? slotMatch[1].toUpperCase() : '';
+    const relPath = `/uploads/${req.file.filename}`;
+
+    const { doc, replacedPaths } = await db.transaction(async (tx) => {
+      const staleDocs = slotPrefix
+        ? await tx.query(
+            'SELECT id, file_path, file_name FROM documents WHERE claim_id = $1 AND UPPER(doc_type) LIKE $2',
+            [claim.id, `${slotPrefix}%`]
+          )
+        : [];
+
+      if (staleDocs.length > 0) {
+        for (const stale of staleDocs) {
+          await tx.execute('DELETE FROM documents WHERE id = $1', [stale.id]);
+        }
+      }
+
+      const insertedDoc = await tx.queryOne(
         `INSERT INTO documents (claim_id, doc_type, file_name, file_path, verified_status, officer_remark)
-         VALUES (?, ?, ?, ?, 'Pending', '')`
-      )
-      .run(claim.id, docType, req.file.originalname, relPath);
+         VALUES ($1, $2, $3, $4, 'Pending', '')
+         RETURNING *`,
+        [claim.id, docType, req.file.originalname, relPath]
+      );
 
-    db.prepare('UPDATE claims SET updated_at = ? WHERE id = ?').run(nowTimestamp(), claim.id);
+      await tx.execute('UPDATE claims SET updated_at = $1 WHERE id = $2', [
+        nowTimestamp(),
+        claim.id,
+      ]);
 
-    recordAuditLog({
-      claimId: claim.id,
-      actorName: req.user.name,
-      actorRole: req.user.role,
-      action: staleDocs.length > 0 ? 'Document Replaced' : 'Document Uploaded',
-      remarks:
-        staleDocs.length > 0
-          ? `Replaced ${docType} with ${req.file.originalname}`
-          : `Uploaded ${docType}: ${req.file.originalname}`,
+      await recordAuditLog({
+        claimId: claim.id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        action: staleDocs.length > 0 ? 'Document Replaced' : 'Document Uploaded',
+        remarks:
+          staleDocs.length > 0
+            ? `Replaced ${docType} with ${req.file.originalname}`
+            : `Uploaded ${docType}: ${req.file.originalname}`,
+        client: tx,
+      });
+
+      return {
+        doc: insertedDoc,
+        replacedPaths: staleDocs.map((s) => s.file_path),
+      };
     });
 
-    return {
-      doc: db.prepare('SELECT * FROM documents WHERE id = ?').get(info.lastInsertRowid),
-      replacedPaths: staleDocs.map((s) => s.file_path),
-    };
-  })();
+    for (const oldPath of replacedPaths) {
+      unlinkIfInsideUploads(oldPath);
+    }
 
-  for (const oldPath of replacedPaths) {
-    unlinkIfInsideUploads(oldPath);
-  }
-
-  return res.status(201).json({ document: doc });
-});
+    return res.status(201).json({ document: doc });
+  })
+);
 
 // Securely view/download a document for authorized claim owner, Officer, or DM
-router.get('/documents/:id/view', authenticate, (req, res) => {
-  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(req.params.id);
-  if (!doc) {
-    return res.status(404).json({ error: 'Document not found.' });
-  }
+router.get(
+  '/documents/:id/view',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const docId = parsePositiveId(req.params.id);
+    const doc = docId ? await db.queryOne('SELECT * FROM documents WHERE id = $1', [docId]) : null;
+    if (!doc) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
 
-  const claim = db.prepare('SELECT * FROM claims WHERE id = ?').get(doc.claim_id);
-  if (!canAccessClaim(req.user, claim)) {
-    return res.status(403).json({ error: 'Access denied to this document.' });
-  }
+    const claim = await db.queryOne('SELECT * FROM claims WHERE id = $1', [doc.claim_id]);
+    if (!canAccessClaim(req.user, claim)) {
+      return res.status(403).json({ error: 'Access denied to this document.' });
+    }
 
-  const fileName = path.basename(doc.file_path);
-  const absPath = path.resolve(UPLOADS_DIR, fileName);
-  if (!absPath.startsWith(UPLOADS_DIR) || !fs.existsSync(absPath)) {
-    return res.status(404).json({ error: 'Stored file missing on disk.' });
-  }
+    const fileName = path.basename(doc.file_path);
+    const absPath = path.resolve(UPLOADS_DIR, fileName);
+    if (!absPath.startsWith(UPLOADS_DIR) || !fs.existsSync(absPath)) {
+      return res.status(404).json({ error: 'Stored file missing on disk.' });
+    }
 
-  const safeDispositionName = String(doc.file_name || 'document.pdf')
-    .replace(/["\\\r\n]/g, '_')
-    .slice(0, 120);
+    const safeDispositionName = String(doc.file_name || 'document.pdf')
+      .replace(/["\\\r\n]/g, '_')
+      .slice(0, 120);
 
-  res.set({
-    'Cache-Control': 'no-store, no-cache, must-revalidate, private',
-    Pragma: 'no-cache',
-    Expires: '0',
-    'X-Content-Type-Options': 'nosniff',
-    'Content-Disposition': `inline; filename="${safeDispositionName}"`,
-  });
+    res.set({
+      'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+      Pragma: 'no-cache',
+      Expires: '0',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': `inline; filename="${safeDispositionName}"`,
+    });
 
-  return res.sendFile(absPath, {
-    cacheControl: false,
-    lastModified: false,
-    etag: false,
-  });
-});
+    return res.sendFile(absPath, {
+      cacheControl: false,
+      lastModified: false,
+      etag: false,
+    });
+  })
+);
 
 // Officer marks individual document as Verified or Objection with optional per-document remark (Check-Slip 6 अभ्युक्ति)
-router.patch('/documents/:id/verify', authenticate, requireRole('officer'), (req, res) => {
-  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(req.params.id);
-  if (!doc) {
-    return res.status(404).json({ error: 'Document not found.' });
-  }
+router.patch(
+  '/documents/:id/verify',
+  authenticate,
+  requireRole('officer'),
+  asyncHandler(async (req, res) => {
+    const docId = parsePositiveId(req.params.id);
+    const doc = docId ? await db.queryOne('SELECT * FROM documents WHERE id = $1', [docId]) : null;
+    if (!doc) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
 
-  const { verified_status: status, officer_remark: rawRemark } = req.body || {};
-  if (!['Pending', 'Verified', 'Objection'].includes(status)) {
-    return res.status(400).json({ error: 'Invalid verification status.' });
-  }
+    const { verified_status: status, officer_remark: rawRemark } = req.body || {};
+    if (!['Pending', 'Verified', 'Objection'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid verification status.' });
+    }
 
-  const nextRemark =
-    rawRemark !== undefined ? String(rawRemark).trim() : doc.officer_remark || '';
+    const nextRemark =
+      rawRemark !== undefined ? String(rawRemark).trim() : doc.officer_remark || '';
 
-  db.transaction(() => {
-    db.prepare('UPDATE documents SET verified_status = ?, officer_remark = ? WHERE id = ?').run(
-      status,
-      nextRemark,
-      doc.id
-    );
-    recordAuditLog({
-      claimId: doc.claim_id,
-      actorName: req.user.name,
-      actorRole: req.user.role,
-      action: `Document ${status}`,
-      remarks: `${doc.doc_type} (${doc.file_name}) marked as ${status}${nextRemark ? ` — ${nextRemark}` : '.'}`,
+    const updated = await db.transaction(async (tx) => {
+      const row = await tx.queryOne(
+        'UPDATE documents SET verified_status = $1, officer_remark = $2 WHERE id = $3 RETURNING *',
+        [status, nextRemark, doc.id]
+      );
+      await recordAuditLog({
+        claimId: doc.claim_id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        action: `Document ${status}`,
+        remarks: `${doc.doc_type} (${doc.file_name}) marked as ${status}${nextRemark ? ` — ${nextRemark}` : '.'}`,
+        client: tx,
+      });
+      return row;
     });
-  })();
 
-  const updated = db.prepare('SELECT * FROM documents WHERE id = ?').get(doc.id);
-  return res.json({ document: updated });
-});
+    return res.json({ document: updated });
+  })
+);
 
 module.exports = router;

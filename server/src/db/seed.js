@@ -80,25 +80,29 @@ const CHECKSLIP_DOC_TYPES = {
   K: '16.K Co-sharers Consent Letter (Original)',
 };
 
-function seedDatabase({ force = false } = {}) {
-  initializeSchema();
+async function seedDatabase({ force = false } = {}) {
+  await initializeSchema();
 
-  const existingUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  const existingClaims = db.prepare('SELECT COUNT(*) AS count FROM claims').get().count;
+  const existingUsersRow = await db.queryOne('SELECT CAST(COUNT(*) AS INTEGER) AS count FROM users');
+  const existingClaimsRow = await db.queryOne('SELECT CAST(COUNT(*) AS INTEGER) AS count FROM claims');
+  const existingUsers = Number(existingUsersRow?.count || 0);
+  const existingClaims = Number(existingClaimsRow?.count || 0);
 
   if (!force && existingUsers > 0 && existingClaims > 0) {
     return { skipped: true, users: existingUsers, claims: existingClaims };
   }
 
-  const seedTx = db.transaction(() => {
+  return db.transaction(async (tx) => {
     if (force) {
-      db.exec(`
-        DELETE FROM audit_logs;
-        DELETE FROM documents;
-        DELETE FROM claims;
-        DELETE FROM users;
-        DELETE FROM sqlite_sequence WHERE name IN ('users', 'claims', 'documents', 'audit_logs');
-      `);
+      if (tx.dialect === 'postgres') {
+        await tx.execute('TRUNCATE TABLE audit_logs, documents, claims, users RESTART IDENTITY CASCADE');
+      } else {
+        await tx.execute('DELETE FROM audit_logs');
+        await tx.execute('DELETE FROM documents');
+        await tx.execute('DELETE FROM claims');
+        await tx.execute('DELETE FROM users');
+        await tx.execute("DELETE FROM sqlite_sequence WHERE name IN ('users', 'claims', 'documents', 'audit_logs')");
+      }
       for (const entry of fs.readdirSync(UPLOADS_DIR)) {
         if (entry.endsWith('.pdf')) {
           fs.unlinkSync(path.join(UPLOADS_DIR, entry));
@@ -107,11 +111,6 @@ function seedDatabase({ force = false } = {}) {
     }
 
     const passwordHash = bcrypt.hashSync('demo123', 10);
-
-    const insertUser = db.prepare(`
-      INSERT INTO users (name, email_or_phone, password, role, designation, anchal)
-      VALUES (@name, @email_or_phone, @password, @role, @designation, @anchal)
-    `);
 
     const demoUsers = [
       {
@@ -142,8 +141,13 @@ function seedDatabase({ force = false } = {}) {
 
     const userIds = {};
     for (const user of demoUsers) {
-      const info = insertUser.run(user);
-      userIds[user.role] = Number(info.lastInsertRowid);
+      const inserted = await tx.queryOne(
+        `INSERT INTO users (name, email_or_phone, password, role, designation, anchal)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [user.name, user.email_or_phone, user.password, user.role, user.designation, user.anchal]
+      );
+      userIds[user.role] = Number(inserted.id);
     }
 
     const seedClaims = [
@@ -677,40 +681,33 @@ function seedDatabase({ force = false } = {}) {
       },
     ];
 
-    const insertClaim = db.prepare(`
-      INSERT INTO claims (
-        application_no, award_no, la_number, project_name, applicable_act, district,
-        anchal, block_circle, sub_division, village, post_office, police_station, state, pincode,
-        mauza, thana_no, khata_no, khesra_no, plot_number, acquired_area_decimal, acquired_rakwa,
-        sanctioned_amount, beneficiary_id, beneficiary_name, father_or_husband_name, mobile, aadhaar_last4,
-        bank_name, account_no, ifsc_code, payment_mode, is_joint_jamabandi, is_ancestral_claim,
-        status, officer_remark, disbursement_ref_no, disbursement_date, disbursement_amount,
-        beneficiary_confirmed, created_at, updated_at
-      ) VALUES (
-        @application_no, @award_no, @la_number, @project_name, @applicable_act, @district,
-        @anchal, @block_circle, @sub_division, @village, @post_office, @police_station, @state, @pincode,
-        @mauza, @thana_no, @khata_no, @khesra_no, @plot_number, @acquired_area_decimal, @acquired_rakwa,
-        @sanctioned_amount, @beneficiary_id, @beneficiary_name, @father_or_husband_name, @mobile, @aadhaar_last4,
-        @bank_name, @account_no, @ifsc_code, @payment_mode, @is_joint_jamabandi, @is_ancestral_claim,
-        @status, @officer_remark, @disbursement_ref_no, @disbursement_date, @disbursement_amount,
-        @beneficiary_confirmed, @created_at, @updated_at
-      )
-    `);
+    const claimCols = [
+      'application_no', 'award_no', 'la_number', 'project_name', 'applicable_act', 'district',
+      'anchal', 'block_circle', 'sub_division', 'village', 'post_office', 'police_station', 'state', 'pincode',
+      'mauza', 'thana_no', 'khata_no', 'khesra_no', 'plot_number', 'acquired_area_decimal', 'acquired_rakwa',
+      'sanctioned_amount', 'beneficiary_id', 'beneficiary_name', 'father_or_husband_name', 'mobile', 'aadhaar_last4',
+      'bank_name', 'account_no', 'ifsc_code', 'payment_mode', 'is_joint_jamabandi', 'is_ancestral_claim',
+      'status', 'officer_remark', 'disbursement_ref_no', 'disbursement_date', 'disbursement_amount',
+      'beneficiary_confirmed', 'created_at', 'updated_at',
+    ];
+    const claimPlaceholders = claimCols.map((_, idx) => `$${idx + 1}`).join(', ');
+    const insertClaimSql = `INSERT INTO claims (${claimCols.join(', ')}) VALUES (${claimPlaceholders}) RETURNING id`;
 
-    const insertDoc = db.prepare(`
+    const insertDocSql = `
       INSERT INTO documents (claim_id, doc_type, file_name, file_path, verified_status, officer_remark)
-      VALUES (@claim_id, @doc_type, @file_name, @file_path, @verified_status, @officer_remark)
-    `);
+      VALUES ($1, $2, $3, $4, $5, $6)
+    `;
 
-    const insertAudit = db.prepare(`
+    const insertAuditSql = `
       INSERT INTO audit_logs (claim_id, actor_name, actor_role, action, remarks, timestamp)
-      VALUES (@claim_id, @actor_name, @actor_role, @action, @remarks, @timestamp)
-    `);
+      VALUES ($1, $2, $3, $4, $5, $6)
+    `;
 
     for (const claim of seedClaims) {
       const { docKeys, ...claimRow } = claim;
-      const claimInfo = insertClaim.run(claimRow);
-      const claimId = Number(claimInfo.lastInsertRowid);
+      const claimValues = claimCols.map((col) => claimRow[col]);
+      const insertedClaim = await tx.queryOne(insertClaimSql, claimValues);
+      const claimId = Number(insertedClaim.id);
 
       for (const key of docKeys) {
         const docType = CHECKSLIP_DOC_TYPES[key];
@@ -728,7 +725,7 @@ function seedDatabase({ force = false } = {}) {
           `Sanctioned Compensation: INR ${claim.sanctioned_amount.toLocaleString('en-IN')}`,
           key === 'I'
             ? 'Identity Document: Secured Aadhaar PDF Attachment (Raw number masked for privacy)'
-            : `Document Slot: ${docType} (Prototype Civic-Tech Sample PDF)`,
+            : `Document Slot: ${docType} (Sample PDF)`,
         ]);
 
         let verifiedStatus = 'Pending';
@@ -749,100 +746,118 @@ function seedDatabase({ force = false } = {}) {
           }
         }
 
-        insertDoc.run({
-          claim_id: claimId,
-          doc_type: docType,
-          file_name: fileName,
-          file_path: filePath,
-          verified_status: verifiedStatus,
-          officer_remark: docRemark,
-        });
+        await tx.execute(insertDocSql, [
+          claimId,
+          docType,
+          fileName,
+          filePath,
+          verifiedStatus,
+          docRemark,
+        ]);
       }
 
-      insertAudit.run({
-        claim_id: claimId,
-        actor_name: claim.beneficiary_name,
-        actor_role: 'beneficiary',
-        action: 'Claim Submitted',
-        remarks: `Submitted claim under ${claim.applicable_act} for Mauza ${claim.mauza}, L.A. No. ${claim.la_number}, Plot ${claim.plot_number} (${claim.acquired_rakwa} decimals) with ${docKeys.length} PDF documents.`,
-        timestamp: claim.created_at,
-      });
+      await tx.execute(insertAuditSql, [
+        claimId,
+        claim.beneficiary_name,
+        'beneficiary',
+        'Claim Submitted',
+        `Submitted claim under ${claim.applicable_act} for Mauza ${claim.mauza}, L.A. No. ${claim.la_number}, Plot ${claim.plot_number} (${claim.acquired_rakwa} decimals) with ${docKeys.length} PDF documents.`,
+        claim.created_at,
+      ]);
 
       if (claim.status !== 'Submitted') {
-        insertAudit.run({
-          claim_id: claimId,
-          actor_name: 'Alok Ranjan Verma',
-          actor_role: 'officer',
-          action: 'Review Started',
-          remarks: `Picked up claim for Check-Slip 6 verification against L.A. No. ${claim.la_number}.`,
-          timestamp: claim.updated_at,
-        });
+        await tx.execute(insertAuditSql, [
+          claimId,
+          'Alok Ranjan Verma',
+          'officer',
+          'Review Started',
+          `Picked up claim for Check-Slip 6 verification against L.A. No. ${claim.la_number}.`,
+          claim.updated_at,
+        ]);
       }
 
       if (claim.status === 'Objection Raised') {
-        insertAudit.run({
-          claim_id: claimId,
-          actor_name: 'Alok Ranjan Verma',
-          actor_role: 'officer',
-          action: 'Objection Raised',
-          remarks: claim.officer_remark,
-          timestamp: claim.updated_at,
-        });
+        await tx.execute(insertAuditSql, [
+          claimId,
+          'Alok Ranjan Verma',
+          'officer',
+          'Objection Raised',
+          claim.officer_remark,
+          claim.updated_at,
+        ]);
       }
 
       if (claim.status === 'Verified & Approved' || claim.status === 'Disbursed') {
-        insertAudit.run({
-          claim_id: claimId,
-          actor_name: 'Alok Ranjan Verma',
-          actor_role: 'officer',
-          action: 'Verified & Approved',
-          remarks: 'Check-Slip 6 (Letter No. 918/Ra.) checklist verified against Award record.',
-          timestamp: claim.updated_at,
-        });
+        await tx.execute(insertAuditSql, [
+          claimId,
+          'Alok Ranjan Verma',
+          'officer',
+          'Verified & Approved',
+          'Check-Slip 6 (Letter No. 918/Ra.) checklist verified against Award record.',
+          claim.updated_at,
+        ]);
       }
 
       if (claim.status === 'Disbursed') {
-        insertAudit.run({
-          claim_id: claimId,
-          actor_name: 'Alok Ranjan Verma',
-          actor_role: 'officer',
-          action: 'Payment Disbursed',
-          remarks: `${claim.payment_mode} Ref: ${claim.disbursement_ref_no} | Amount: INR ${claim.disbursement_amount.toLocaleString('en-IN')} on ${claim.disbursement_date}.`,
-          timestamp: claim.updated_at,
-        });
+        await tx.execute(insertAuditSql, [
+          claimId,
+          'Alok Ranjan Verma',
+          'officer',
+          'Payment Disbursed',
+          `${claim.payment_mode} Ref: ${claim.disbursement_ref_no} | Amount: INR ${claim.disbursement_amount.toLocaleString('en-IN')} on ${claim.disbursement_date}.`,
+          claim.updated_at,
+        ]);
       }
 
       if (claim.beneficiary_confirmed === 'Received') {
-        insertAudit.run({
-          claim_id: claimId,
-          actor_name: claim.beneficiary_name,
-          actor_role: 'beneficiary',
-          action: 'Receipt Confirmed',
-          remarks: `Beneficiary confirmed receipt of INR ${claim.disbursement_amount.toLocaleString('en-IN')} (${claim.disbursement_ref_no}).`,
-          timestamp: claim.updated_at,
-        });
+        await tx.execute(insertAuditSql, [
+          claimId,
+          claim.beneficiary_name,
+          'beneficiary',
+          'Receipt Confirmed',
+          `Beneficiary confirmed receipt of INR ${claim.disbursement_amount.toLocaleString('en-IN')} (${claim.disbursement_ref_no}).`,
+          claim.updated_at,
+        ]);
       } else if (claim.beneficiary_confirmed === 'Not Received') {
-        insertAudit.run({
-          claim_id: claimId,
-          actor_name: claim.beneficiary_name,
-          actor_role: 'beneficiary',
-          action: 'Non-Receipt Escalated',
-          remarks: `ALERT: Beneficiary reported funds NOT RECEIVED for Ref ${claim.disbursement_ref_no}. Auto-escalated to District Magistrate.`,
-          timestamp: claim.updated_at,
-        });
+        await tx.execute(insertAuditSql, [
+          claimId,
+          claim.beneficiary_name,
+          'beneficiary',
+          'Non-Receipt Escalated',
+          `ALERT: Beneficiary reported funds NOT RECEIVED for Ref ${claim.disbursement_ref_no}. Auto-escalated to District Magistrate.`,
+          claim.updated_at,
+        ]);
       }
     }
 
     return { skipped: false, users: demoUsers.length, claims: seedClaims.length };
   });
-
-  return seedTx();
 }
 
 if (require.main === module) {
+  for (const envCandidate of [
+    path.resolve(__dirname, '../../../.env'),
+    path.resolve(__dirname, '../../.env'),
+  ]) {
+    if (fs.existsSync(envCandidate) && typeof process.loadEnvFile === 'function') {
+      try {
+        process.loadEnvFile(envCandidate);
+      } catch {
+        // ignore
+      }
+    }
+  }
   const force = process.argv.includes('--force');
-  const result = seedDatabase({ force });
-  console.log('Bhuarjan Portal seed result:', result);
+  seedDatabase({ force })
+    .then(async (result) => {
+      console.log('Bhuarjan Portal seed result:', result);
+      await db.close();
+    })
+    .catch(async (err) => {
+      console.error('Seed failed:', err);
+      await db.close().catch(() => {});
+      process.exit(1);
+    });
 }
 
 module.exports = { seedDatabase };

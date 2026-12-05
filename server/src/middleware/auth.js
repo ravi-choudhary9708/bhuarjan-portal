@@ -31,7 +31,7 @@ function signToken(user) {
   );
 }
 
-function authenticate(req, res, next) {
+async function authenticate(req, res, next) {
   // Prevent shared office/kiosk browsers or proxies from caching authenticated responses
   res.set({
     'Cache-Control': 'no-store, no-cache, must-revalidate, private',
@@ -46,11 +46,18 @@ function authenticate(req, res, next) {
     return res.status(401).json({ error: 'Authentication required. Please log in.' });
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const user = db
-      .prepare('SELECT id, name, email_or_phone, role, designation, anchal FROM users WHERE id = ?')
-      .get(decoded.id);
+    decoded = jwt.verify(token, JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+  }
+
+  try {
+    const user = await db.queryOne(
+      'SELECT id, name, email_or_phone, role, designation, anchal FROM users WHERE id = $1',
+      [decoded.id]
+    );
 
     if (!user) {
       return res.status(401).json({ error: 'User session is no longer valid.' });
@@ -59,7 +66,7 @@ function authenticate(req, res, next) {
     req.user = user;
     return next();
   } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    return next(err);
   }
 }
 

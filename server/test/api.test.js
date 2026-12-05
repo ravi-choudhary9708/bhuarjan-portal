@@ -5,10 +5,16 @@ const { after, before, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bhuarjan-test-'));
-process.env.BHUARJAN_DB_PATH = path.join(tempRoot, 'bhuarjan.test.db');
+if (process.env.TEST_DATABASE_URL) {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+} else {
+  delete process.env.DATABASE_URL;
+  process.env.BHUARJAN_DB_PATH = path.join(tempRoot, 'bhuarjan.test.db');
+}
 process.env.BHUARJAN_UPLOADS_DIR = path.join(tempRoot, 'uploads');
 
-const { db } = require('../src/db/database');
+const { db, translatePgParamsToSqlite } = require('../src/db/database');
+const { seedDatabase } = require('../src/db/seed');
 const { createApp } = require('../src/app');
 
 let server;
@@ -45,7 +51,10 @@ async function loginAs(identifier, expectedRole) {
 
 describe('Bhuarjan Portal API', () => {
   before(async () => {
-    const app = createApp();
+    if (process.env.TEST_DATABASE_URL) {
+      await seedDatabase({ force: true });
+    }
+    const app = await createApp();
     await new Promise((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
         const addr = server.address();
@@ -59,7 +68,7 @@ describe('Bhuarjan Portal API', () => {
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
-    db.close();
+    await db.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
@@ -67,6 +76,7 @@ describe('Bhuarjan Portal API', () => {
     const health = await jsonFetch('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.status, 'ok');
+    assert.equal(health.data.database, db.dialect);
 
     const stats = await jsonFetch('/api/public/stats');
     assert.equal(stats.status, 200);
@@ -102,6 +112,9 @@ describe('Bhuarjan Portal API', () => {
       `${baseUrl}/api/auth/me?token=${encodeURIComponent(benToken)}`
     );
     assert.equal(queryTokenRes.status, 401);
+
+    const badClaimId = await jsonFetch('/api/claims/not-an-id', { token: benToken });
+    assert.equal(badClaimId.status, 404);
   });
 
   it('runs end-to-end claim creation, magic-byte check, replacement upload, review, disbursement, and DM escalation', async () => {
@@ -366,5 +379,65 @@ describe('Bhuarjan Portal API', () => {
     limiter(req, makeRes(), () => {});
     assert.equal(lastStatus, 429);
     assert.ok(lastBody.error);
+  });
+
+  it('translates positional Postgres parameters cleanly and selects pg backend when DATABASE_URL is configured', async () => {
+    const translated = translatePgParamsToSqlite(
+      'SELECT * FROM claims WHERE id = $1 AND (status = $2 OR anchal = $1)',
+      [42, 'Submitted']
+    );
+    assert.equal(translated.sql, 'SELECT * FROM claims WHERE id = ? AND (status = ? OR anchal = ?)');
+    assert.deepEqual(translated.params, [42, 'Submitted', 42]);
+
+    // Verify pg Pool adapter wiring with a stubbed pg.Pool when DATABASE_URL is set
+    const pgModule = require('pg');
+    const OrigPool = pgModule.Pool;
+    const queries = [];
+
+    pgModule.Pool = class StubPool {
+      on() {}
+      async query(sql, params) {
+        queries.push({ sql, params });
+        return { rows: [{ ok: 1 }], rowCount: 1 };
+      }
+      async connect() {
+        return {
+          async query(sql, params) {
+            queries.push({ sql, params });
+            return { rows: [{ id: 7 }], rowCount: 1 };
+          },
+          release() {},
+        };
+      }
+      async end() {}
+    };
+
+    const dbPath = require.resolve('../src/db/database');
+    const prevCache = require.cache[dbPath];
+    const prevUrl = process.env.DATABASE_URL;
+    delete require.cache[dbPath];
+    process.env.DATABASE_URL = 'postgresql://bhuarjan:secret@127.0.0.1:5432/bhuarjan?sslmode=require';
+
+    try {
+      const { db: pgDb, initializeSchema: initPgSchema } = require('../src/db/database');
+      assert.equal(pgDb.dialect, 'postgres');
+      assert.match(pgDb.daysSinceExpr('created_at'), /EXTRACT\(EPOCH FROM/);
+      await initPgSchema();
+      const txRes = await pgDb.transaction(async (tx) => {
+        assert.equal(tx.dialect, 'postgres');
+        return tx.queryOne('INSERT INTO users VALUES ($1) RETURNING id', ['test']);
+      });
+      assert.equal(txRes.id, 7);
+      assert.ok(queries.some((q) => /CREATE TABLE IF NOT EXISTS users/i.test(q.sql) && /SERIAL PRIMARY KEY/i.test(q.sql)));
+      assert.ok(queries.some((q) => q.sql === 'BEGIN'));
+      assert.ok(queries.some((q) => q.sql === 'COMMIT'));
+      await pgDb.close();
+    } finally {
+      pgModule.Pool = OrigPool;
+      if (prevUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevUrl;
+      if (prevCache) require.cache[dbPath] = prevCache;
+      else delete require.cache[dbPath];
+    }
   });
 });

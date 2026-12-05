@@ -10,14 +10,13 @@ npm install
 npm --prefix client install
 npm --prefix server install
 
+# Optional: connect to local PostgreSQL by creating .env with DATABASE_URL:
+# DATABASE_URL=postgresql://postgres:yourpassword@127.0.0.1:5432/bhuarjan
+# (If DATABASE_URL is omitted in local dev, it falls back to local SQLite in server/data/bhuarjan.db)
+
 # Run API (:5000) + Vite dev server (:5173)
 npm run dev
 ```
-
-Demo accounts (when `ENABLE_DEMO_MODE` is not `false`, password `demo123`):
-- Beneficiary: `9876543210`
-- DLAO Officer: `officer@bhuarjan.bihar.gov.in`
-- District Magistrate: `dm@bhuarjan.bihar.gov.in`
 
 ## Tests & Build
 
@@ -26,22 +25,24 @@ npm run build
 npm test
 ```
 
-## Production Deployment
+## Production Deployment (PostgreSQL + Docker)
 
-1. Copy `.env.example` to `.env` (or configure environment variables in your host):
-   - **Required**: `NODE_ENV=production` and a strong `JWT_SECRET` (`>= 16` chars).
+1. Copy `.env.example` to `.env` and set your variables:
+   - **Required**: `NODE_ENV=production`, a strong `JWT_SECRET` (`>= 16` chars), and `DATABASE_URL` (`postgresql://...`).
    - **Demo vs. Real Mode**:
      - For a **public demo/showcase**, set `ENABLE_DEMO_MODE=true`.
-     - For **real operations**, keep `ENABLE_DEMO_MODE=false` (default in production) so sample `demo123` accounts are neither seeded nor exposed, then provision users via CLI:
+     - For **real operations**, keep `ENABLE_DEMO_MODE=false` (default in production) so sample accounts are neither seeded nor exposed, then provision users via CLI:
        ```bash
        npm run user:create -- --identifier "officer@example.gov.in" --password "StrongPassword123" --role officer --name "Officer Name" --anchal "Madhubani HQ"
        ```
-   - **Persistent Storage**: Mount a persistent volume and set `BHUARJAN_DB_PATH` and `BHUARJAN_UPLOADS_DIR` onto it so SQLite data and uploaded PDFs survive redeploys.
-   - **Reverse Proxy / HTTPS**: Terminate TLS at Nginx/Caddy/Cloudflare/PaaS load balancer and keep `TRUST_PROXY=1`. Set `CORS_ORIGIN` if the frontend is served from a different domain.
-2. Build and start as a single service:
-   ```bash
-   npm run build
-   npm start
-   ```
-   Express automatically serves `client/dist` and handles SPA routing while keeping `/api/*` isolated.
-3. Verify healthcheck: `GET /api/health` returns `200 { status: "ok" }` when SQLite is reachable.
+2. **Docker Compose (App + PostgreSQL 16)**:
+   - Set `POSTGRES_PASSWORD` and `DATABASE_URL=postgresql://bhuarjan:<POSTGRES_PASSWORD>@postgres:5432/bhuarjan` in `.env`, then run:
+     ```bash
+     sudo mkdir -p /var/data/bhuarjan/pgdata /var/data/bhuarjan/uploads
+     sudo docker compose up -d --build
+     ```
+   - Create users inside the running container:
+     ```bash
+     sudo docker exec -it bhuarjan npm run user:create -- --identifier "dm@madhubani.gov.in" --password "StrongPassword123" --role dm --name "District Magistrate" --anchal "Madhubani District"
+     ```
+3. **Health Check**: `GET /api/health` returns `200 { status: "ok", database: "postgres" }` when PostgreSQL is reachable.

@@ -1,6 +1,6 @@
 const express = require('express');
 const { db } = require('../db/database');
-const { maskAccountNo } = require('../utils/claimHelpers');
+const { asyncHandler, maskAccountNo } = require('../utils/claimHelpers');
 
 const router = express.Router();
 
@@ -30,138 +30,142 @@ function sanitizePublicRemark(remark) {
 }
 
 // Public aggregate statistics for the landing page summary strip
-router.get('/stats', (_req, res) => {
-  const stats = db
-    .prepare(
+router.get(
+  '/stats',
+  asyncHandler(async (_req, res) => {
+    const diffDays = db.daysBetweenExpr('created_at', 'updated_at');
+    const stats = await db.queryOne(
       `SELECT
-         COUNT(*) AS total_claims,
-         SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END) AS disbursed_claims,
-         COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS total_amount_disbursed,
-         ROUND(
+         CAST(COUNT(*) AS INTEGER) AS total_claims,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN 1 ELSE 0 END), 0) AS INTEGER) AS disbursed_claims,
+         CAST(COALESCE(SUM(CASE WHEN status = 'Disbursed' THEN disbursement_amount ELSE 0 END), 0) AS DOUBLE PRECISION) AS total_amount_disbursed,
+         CAST(
            AVG(
              CASE
                WHEN status IN ('Verified & Approved', 'Disbursed')
-               THEN MAX(1.0, julianday(updated_at) - julianday(created_at))
+               THEN CASE WHEN (${diffDays}) > 1.0 THEN (${diffDays}) ELSE 1.0 END
              END
-           ),
-           1
+           ) AS DOUBLE PRECISION
          ) AS avg_verification_days
        FROM claims`
-    )
-    .get();
+    );
 
-  const samples = db
-    .prepare(
+    const samples = await db.query(
       `SELECT application_no, award_no, status
        FROM claims
        WHERE id IN (1, 2, 6)
        ORDER BY id ASC`
-    )
-    .all();
+    );
 
-  res.json({
-    stats: {
-      total_claims: Number(stats.total_claims || 0),
-      disbursed_claims: Number(stats.disbursed_claims || 0),
-      total_amount_disbursed: Number(stats.total_amount_disbursed || 0),
-      avg_verification_days: Number(stats.avg_verification_days || 0),
-    },
-    samples,
-  });
-});
+    const rawAvg = Number(stats?.avg_verification_days || 0);
+    const avgVerificationDays = Math.round(rawAvg * 10) / 10;
+
+    res.json({
+      stats: {
+        total_claims: Number(stats?.total_claims || 0),
+        disbursed_claims: Number(stats?.disbursed_claims || 0),
+        total_amount_disbursed: Number(stats?.total_amount_disbursed || 0),
+        avg_verification_days: avgVerificationDays,
+      },
+      samples,
+    });
+  })
+);
 
 // Public privacy-safe claim lookup by Application No. or Award No.
-router.get('/track', (req, res) => {
-  const rawQuery = String(req.query.query || '').trim();
-  if (rawQuery.length < 3) {
-    return res.status(400).json({
-      error: 'Please enter a valid Application No. or Award No. (at least 3 characters).',
-    });
-  }
+router.get(
+  '/track',
+  asyncHandler(async (req, res) => {
+    const rawQuery = String(req.query.query || '').trim();
+    if (rawQuery.length < 3) {
+      return res.status(400).json({
+        error: 'Please enter a valid Application No. or Award No. (at least 3 characters).',
+      });
+    }
 
-  let claim = db
-    .prepare(
+    let claim = await db.queryOne(
       `SELECT *
        FROM claims
-       WHERE UPPER(application_no) = UPPER(?) OR UPPER(award_no) = UPPER(?) OR UPPER(la_number) = UPPER(?)
-       LIMIT 1`
-    )
-    .get(rawQuery, rawQuery, rawQuery);
+       WHERE UPPER(application_no) = UPPER($1) OR UPPER(award_no) = UPPER($2) OR UPPER(la_number) = UPPER($3)
+       LIMIT 1`,
+      [rawQuery, rawQuery, rawQuery]
+    );
 
-  // Fallback for shorthand queries like BHU-2026-001 -> match numeric suffix or partial code safely
-  if (!claim) {
-    const normalizedDigits = rawQuery.match(/\d{3,4}$/)?.[0];
-    if (/^BHU-\d{4}-\d{1,4}$/i.test(rawQuery) && normalizedDigits) {
-      const padded = normalizedDigits.padStart(4, '0');
-      claim = db
-        .prepare('SELECT * FROM claims WHERE application_no LIKE ? LIMIT 1')
-        .get(`%-${padded}`);
-    } else {
-      claim = db
-        .prepare(
+    // Fallback for shorthand queries like BHU-2026-001 -> match numeric suffix or partial code safely
+    if (!claim) {
+      const normalizedDigits = rawQuery.match(/\d{3,4}$/)?.[0];
+      if (/^BHU-\d{4}-\d{1,4}$/i.test(rawQuery) && normalizedDigits) {
+        const padded = normalizedDigits.padStart(4, '0');
+        claim = await db.queryOne(
+          'SELECT * FROM claims WHERE application_no LIKE $1 LIMIT 1',
+          [`%-${padded}`]
+        );
+      } else {
+        const likeQ = `%${rawQuery}%`;
+        claim = await db.queryOne(
           `SELECT *
            FROM claims
-           WHERE UPPER(application_no) LIKE UPPER(?) OR UPPER(award_no) LIKE UPPER(?) OR UPPER(la_number) LIKE UPPER(?)
+           WHERE UPPER(application_no) LIKE UPPER($1) OR UPPER(award_no) LIKE UPPER($2) OR UPPER(la_number) LIKE UPPER($3)
            ORDER BY id ASC
-           LIMIT 1`
-        )
-        .get(`%${rawQuery}%`, `%${rawQuery}%`, `%${rawQuery}%`);
+           LIMIT 1`,
+          [likeQ, likeQ, likeQ]
+        );
+      }
     }
-  }
 
-  if (!claim) {
-    return res.status(404).json({
-      error: `No claim found matching "${rawQuery}". Check your Application No. (e.g. BHU-MDB-2026-0001) or Award No.`,
-    });
-  }
+    if (!claim) {
+      return res.status(404).json({
+        error: `No claim found matching "${rawQuery}". Check your Application No. (e.g. BHU-MDB-2026-0001) or Award No.`,
+      });
+    }
 
-  const auditLogs = db
-    .prepare(
+    const auditLogs = await db.query(
       `SELECT id, action, actor_role, remarks, timestamp
        FROM audit_logs
-       WHERE claim_id = ?
-       ORDER BY timestamp ASC, id ASC`
-    )
-    .all(claim.id);
+       WHERE claim_id = $1
+       ORDER BY timestamp ASC, id ASC`,
+      [claim.id]
+    );
 
-  return res.json({
-    claim: {
-      application_no: claim.application_no,
-      award_no: claim.award_no,
-      la_number: claim.la_number || claim.award_no,
-      project_name: claim.project_name,
-      applicable_act: claim.applicable_act || 'RFCTLARR Act, 2013',
-      district: claim.district,
-      anchal: claim.anchal,
-      block_circle: claim.block_circle || claim.anchal,
-      mauza: claim.mauza,
-      khata_no: claim.khata_no,
-      khesra_no: claim.khesra_no,
-      plot_number: claim.plot_number || claim.khesra_no,
-      acquired_area_decimal: claim.acquired_area_decimal,
-      acquired_rakwa: claim.acquired_rakwa || claim.acquired_area_decimal,
-      sanctioned_amount: claim.sanctioned_amount,
-      beneficiary_masked: maskName(claim.beneficiary_name),
-      aadhaar_masked: 'Secured PDF (16.I)',
-      bank_name: claim.bank_name,
-      account_masked: maskAccountNo(claim.account_no),
-      payment_mode: claim.payment_mode,
-      status: claim.status,
-      beneficiary_confirmed: claim.beneficiary_confirmed,
-      disbursement_date: claim.disbursement_date || null,
-      disbursement_ref_masked: maskRefNo(claim.disbursement_ref_no),
-      officer_remark_summary: sanitizePublicRemark(claim.officer_remark),
-      created_at: claim.created_at,
-      updated_at: claim.updated_at,
-    },
-    timeline: auditLogs.map((log) => ({
-      id: log.id,
-      action: log.action,
-      actor_role: log.actor_role,
-      summary: sanitizePublicRemark(log.remarks),
-      timestamp: log.timestamp,
-    })),
-  });
-});
+    return res.json({
+      claim: {
+        application_no: claim.application_no,
+        award_no: claim.award_no,
+        la_number: claim.la_number || claim.award_no,
+        project_name: claim.project_name,
+        applicable_act: claim.applicable_act || 'RFCTLARR Act, 2013',
+        district: claim.district,
+        anchal: claim.anchal,
+        block_circle: claim.block_circle || claim.anchal,
+        mauza: claim.mauza,
+        khata_no: claim.khata_no,
+        khesra_no: claim.khesra_no,
+        plot_number: claim.plot_number || claim.khesra_no,
+        acquired_area_decimal: claim.acquired_area_decimal,
+        acquired_rakwa: claim.acquired_rakwa || claim.acquired_area_decimal,
+        sanctioned_amount: claim.sanctioned_amount,
+        beneficiary_masked: maskName(claim.beneficiary_name),
+        aadhaar_masked: 'Secured PDF (16.I)',
+        bank_name: claim.bank_name,
+        account_masked: maskAccountNo(claim.account_no),
+        payment_mode: claim.payment_mode,
+        status: claim.status,
+        beneficiary_confirmed: claim.beneficiary_confirmed,
+        disbursement_date: claim.disbursement_date || null,
+        disbursement_ref_masked: maskRefNo(claim.disbursement_ref_no),
+        officer_remark_summary: sanitizePublicRemark(claim.officer_remark),
+        created_at: claim.created_at,
+        updated_at: claim.updated_at,
+      },
+      timeline: auditLogs.map((log) => ({
+        id: log.id,
+        action: log.action,
+        actor_role: log.actor_role,
+        summary: sanitizePublicRemark(log.remarks),
+        timestamp: log.timestamp,
+      })),
+    });
+  })
+);
 
 module.exports = router;
